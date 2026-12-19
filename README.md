@@ -1,32 +1,39 @@
-# WUDD Rescue - Wii U Disc Dumper für zerkratzte Discs
+# WUDD Rescue - Wii U Disc Dumper for scratched discs
 
-Fork von [WUDD](https://github.com/wiiu-env/wudd) (Maschell), der Discs mit Kratzern deutlich besser dumpen kann.
+A fork of [WUDD](https://github.com/wiiu-env/wudd) by Maschell that is much better at dumping scratched discs.
 
-## Was ist anders als beim Original?
+> **Vibe-coded with [Claude](https://claude.ai) (Anthropic).** The changes in this fork were written by AI and tested by hand on a real Wii U. Use at your own risk.
+
+## What's different from the original?
 
 **WUD / WUX**
-* Schlägt ein 4-MiB-Block fehl, wird er **Sektor für Sektor neu gelesen**. Das Original hat in diesem Fall bis zu 127 eigentlich lesbare Sektoren mit Nullen gefüllt und für jeden Sektor das Laufwerk geschlossen und neu geöffnet. Das war der Grund, warum Auto-Skip so extrem langsam war.
-* Jeder fehlerhafte Sektor wird **mehrmals gelesen** (4 Versuche am Anfang einer beschädigten Stelle, 2 Versuche innerhalb). Viele Kratzer sind beim 2. oder 3. Versuch lesbar.
-* Das Laufwerk bleibt bei Fehlern **offen**. Vor einem erneuten Versuch wird geprüft, ob es noch reagiert (Sektor 0 wird gelesen). Wenn nicht, wird es mit Wartezeit neu geöffnet, damit die Disc wieder anläuft.
-* Reagiert das Laufwerk gar nicht mehr, gibt es eine eigene Meldung. Mit **B** wird es wieder angeworfen, der Dump läuft an derselben Stelle weiter.
-* **Auto-Skip (Y)** überspringt große beschädigte Bereiche schneller (ab 16 kaputten Sektoren am Stück in Schritten bis 2 MiB).
+* If a 4 MiB block fails, it is **re-read sector by sector**. In that case the original filled up to 127 perfectly readable sectors with zeros and closed and re-opened the drive for every single sector. That's why auto-skip was so extremely slow.
+* Every bad sector is **read several times** (4 attempts at the start of a damaged area, 2 inside it). Many scratched sectors are readable on the 2nd or 3rd try.
+* The drive stays **open** on errors. Before retrying, the dumper checks whether the drive still responds by reading the last good sector (no long seek back to sector 0). If it doesn't, the dumper first waits for the disc to spin up again on its own and only then re-opens the drive, with increasing pauses.
+* If the drive stops responding completely, a separate message is shown and the dumper **automatically tries to wake it up again after 8 seconds** (press **B** to try right away). The dump continues at the same position.
+* In auto-skip mode, a sector that made the drive stop responding twice is skipped instead of being read again.
+* **Auto-skip (Y)** can be turned on at any time and skips large damaged areas faster (after 16 bad sectors in a row, in steps of up to 2 MiB).
 
-**.app (GM-Partitionen)**
-* Auch hier: Sektor-für-Sektor-Nachlesen mit mehreren Versuchen und Aufwecken des Laufwerks.
-* Bei einem nicht lesbaren Sektor bricht der Dump nicht mehr ab. Stattdessen kommt eine Abfrage: **Y** = Rettungsmodus (unlesbare Sektoren werden mit Nullen gefüllt), **B** = nochmal versuchen, **X** = abbrechen.
-* Am Ende zeigt der Dumper, welche .app-Dateien betroffen sind, und schreibt `rescue-log.txt` in den Dump-Ordner.
+**.app (GM partitions)**
+* Same here: sector-by-sector re-reading with several attempts and waking up the drive, including the automatic retry.
+* An unreadable sector no longer aborts the dump. Instead you get a prompt: **Y** = rescue mode (unreadable sectors are filled with zeros), **B** = try again, **X** = abort. Rescue mode can also be turned on with **Y** at any time while dumping.
+* At the end the dumper shows which .app files are affected and writes `rescue-log.txt` to the dump folder.
 
 **Log**
-* Das Log zeigt jetzt, wie viele Sektoren durch erneutes Lesen gerettet und wie viele übersprungen wurden. Übersprungene Bereiche werden als Bereiche statt Zeile für Zeile aufgelistet.
+* The log now shows how many sectors were recovered by re-reading and how many were skipped. Skipped sectors are listed as ranges instead of line by line.
 
-## Wichtig
+## Important
 
-Daten, die das Laufwerk wirklich nicht lesen kann, kann keine Software zurückholen. Mit Nullen gefüllte Sektoren sind kaputt:
-* Ein Dump mit übersprungenen Sektoren passt **nicht** zu den Hashes eines sauberen Dumps.
-* Liegt so ein Sektor in Daten, die das Spiel benutzt, kann es an dieser Stelle abstürzen oder Fehler zeigen. Liegt er in ungenutztem Bereich (Padding), merkt man nichts.
-* Tipp: Wenn ein Dump Fehler hatte, die Disc reinigen und es nochmal versuchen. Durch das Nachlesen bekommt man oft beim zweiten Durchlauf einen vollständigen Dump.
+No software can recover data the drive really cannot read. Sectors filled with zeros are broken:
+* A dump with skipped sectors will **not** match the hashes of a clean dump.
+* If such a sector is in data the game uses, the game may crash or glitch at that point. If it's in unused space (padding), you won't notice anything.
+* Tip: If a dump had errors, clean the disc and try again. Thanks to the re-reading you often get a complete dump on the second run.
 
-Installation: `wudd-rescue.wuhb` nach `sd:/wiiu/apps/wudd-rescue/` kopieren. Das Original-WUDD kann parallel installiert bleiben.
+## Installation
+
+Copy `wudd-rescue.wuhb` to `sd:/wiiu/apps/wudd-rescue/`. The original WUDD can stay installed alongside it.
+
+Prebuilt versions are available under [Releases](../../releases). To build it yourself, see [Building Using the Dockerfile](#building-using-the-dockerfile) below.
 
 ---
 
