@@ -57,7 +57,7 @@ public:
     }
 
     virtual void printHeader() {
-        WiiUScreen::drawLine("WUDD - Wii U Disc Dumper " VERSION_STR " " VERSION_EXTRA);
+        WiiUScreen::drawLine("WUDD Rescue - Wii U Disc Dumper (based on WUDD " VERSION_STR ")" VERSION_EXTRA);
         WiiUScreen::drawLine("==================");
         WiiUScreen::drawLine("");
     }

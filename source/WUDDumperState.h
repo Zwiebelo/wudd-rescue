@@ -72,6 +72,8 @@ public:
         uint64_t sizeBytes{};
         std::map<FileHashes::HashType, std::string> hashes;
         std::vector<uint64_t> skippedSectors;
+        uint32_t recoveredSectors{};
+        uint32_t driveWakeUps{};
     };
     struct KeyInfo {
         std::string filepath;
@@ -113,8 +115,9 @@ public:
     void *sectorBuf = nullptr;
 
     int readResult = 0;
-    int oddFd      = -1;
+    int32_t oddFd  = -1;
     int retryCount = 10;
+    bool driveDead = false; // the drive didn't respond even after re-opening it
 
     OSTime dumpStartTicks{};
 
@@ -133,6 +136,23 @@ public:
     //
     std::vector<uint64_t> skippedSectors;
     bool autoSkipOnError = false;
+
+    // --- Rescue mode ---
+    // Until this sector we read sector-by-sector instead of 128 at once.
+    uint64_t singleSectorModeUntil = 0;
+    // Failed attempts for the current sector.
+    uint32_t currentSectorAttempts = 0;
+    // Unreadable sectors in a row (size of the current damaged area).
+    uint32_t consecutiveBadSectors = 0;
+    // Sectors that failed at first but could be read on a retry.
+    uint32_t recoveredSectors = 0;
+    // How often the drive had to be woken up / re-opened.
+    uint32_t driveWakeUps = 0;
+
+    // Fills `count` sectors with 0's, starting at currentSector.
+    bool skipSectors(uint32_t count);
+    // Called after the last sector was handled.
+    bool finishDumpIfDone();
 
     // We need this to calculate the compression ratio.
     int32_t writtenSectors{};

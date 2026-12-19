@@ -21,6 +21,7 @@
 #include "fs/WUXFileWriter.h"
 #include "fs/WriteOnlyFileWithCache.h"
 #include "hash/FileHashes.h"
+#include <WUD/DiscReaderDiscDrive.h>
 #include <WUD/NUSTitle.h>
 #include <WUD/entities/TMD/Content.h>
 #include <WUD/header/WiiUDiscHeader.h>
@@ -50,7 +51,8 @@ public:
         STATE_DUMP_PARTITION_CERT,
         STATE_DUMP_PARTITION_CONTENTS,
         STATE_DUMP_DONE,
-        STATE_ABORT_CONFIRMATION
+        STATE_ABORT_CONFIRMATION,
+        STATE_READ_ERROR_CONFIRM
     };
 
     enum eErrorState {
@@ -118,4 +120,14 @@ public:
     std::string getPathNameForDisc();
 
     OSTime dumpStartDate;
+
+    // --- Rescue mode ---
+    DiscReaderDiscDrive *driveReader = nullptr; // same object as discReader
+    bool hasRescueStatus             = false;
+    DiscReaderDiscDrive::RescueStatus rescueStatus{};
+    // .app file name -> number of sectors filled with 0's
+    std::map<std::string, uint32_t> skippedSectorsPerFile;
+    std::string currentAppFileName;
+    bool rescueLogSaved = false;
+    bool writeRescueLog();
 };

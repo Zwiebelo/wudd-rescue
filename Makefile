@@ -13,9 +13,9 @@ TOPDIR ?= $(CURDIR)
 # APP_SHORTNAME sets the short name of the application
 # APP_AUTHOR sets the author of the application
 #-------------------------------------------------------------------------------
-APP_NAME	:= Wii U Disc Dumper
-APP_SHORTNAME	:= Wii U Disc Dumper
-APP_AUTHOR	:= Maschell
+APP_NAME	:= WUDD Rescue
+APP_SHORTNAME	:= WUDD Rescue
+APP_AUTHOR	:= Maschell, Zwiebelo
 
 include $(DEVKITPRO)/wut/share/wut_rules
 
@@ -30,7 +30,7 @@ include $(DEVKITPRO)/wut/share/wut_rules
 # TV_SPLASH is the image displayed during bootup on the TV, leave blank to use default rule
 # DRC_SPLASH is the image displayed during bootup on the DRC, leave blank to use default rule
 #-------------------------------------------------------------------------------
-TARGET		:=	wudd
+TARGET		:=	wudd-rescue
 BUILD		:=	build
 SOURCES		:=	source \
 				source/fs \

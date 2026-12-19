@@ -19,11 +19,13 @@
 #include <WUD/NUSTitle.h>
 #include <WUD/content/partitions/WiiUGMPartition.h>
 #include <WUD/header/WiiUDiscHeader.h>
+#include <algorithm>
 #include <common/common.h>
 #include <fs/FSUtils.h>
 #include <memory>
 #include <mocha/fsa.h>
 #include <mocha/mocha.h>
+#include <utils/DriveRescue.h>
 #include <utils/StringTools.h>
 
 #define READ_BUFFER_SIZE (SECTOR_SIZE * 128)
@@ -36,6 +38,10 @@ GMPartitionsDumperState::GMPartitionsDumperState(eDumpTarget pTargetDevice) : ta
 }
 
 GMPartitionsDumperState::~GMPartitionsDumperState() {
+    if (this->driveReader != nullptr) {
+        this->driveReader->onRescueProgress = nullptr;
+        this->driveReader                   = nullptr;
+    }
     if (this->oddFd != -1) {
         FSAEx_RawCloseEx(gFSAClientHandle, this->oddFd);
         this->oddFd = -1;
@@ -152,10 +158,55 @@ void GMPartitionsDumperState::render() {
             WiiUScreen::drawLine();
         }
         WiiUScreen::drawLine();
+        if (hasRescueStatus) {
+            if (!rescueStatus.driveResponding) {
+                WiiUScreen::drawLine("Disc drive is not responding, trying to wake it up...");
+            } else {
+                WiiUScreen::drawLinef("Rescue: re-reading damaged sector %llu (attempt %u)", rescueStatus.sector, rescueStatus.attempt);
+            }
+        }
+        if (driveReader != nullptr && (!driveReader->skippedSectors.empty() || driveReader->recoveredSectors > 0)) {
+            WiiUScreen::drawLinef("Skipped: %d sectors (%.2f MiB)  Recovered by retry: %u", driveReader->skippedSectors.size(),
+                                  driveReader->skippedSectors.size() * (SECTOR_SIZE / 1024.0f / 1024.0f), driveReader->recoveredSectors);
+        }
+        if (driveReader != nullptr && driveReader->skipUnreadableSectors) {
+            WiiUScreen::drawLine("Rescue mode is active (unreadable sectors -> 0's)");
+        }
+        WiiUScreen::drawLine();
         WiiUScreen::drawLine("Press X to abort the dumping");
 
+    } else if (this->state == STATE_READ_ERROR_CONFIRM) {
+        WiiUScreen::drawLinef("Failed to read %s", currentAppFileName.c_str());
+        WiiUScreen::drawLine("(even after re-reading every sector several times)");
+        WiiUScreen::drawLine();
+        if (hasRescueStatus && !rescueStatus.driveResponding) {
+            WiiUScreen::drawLine("The disc drive is not responding (disc stopped spinning?).");
+            WiiUScreen::drawLine("Wait a few seconds or eject/re-insert the disc, then press B.");
+            WiiUScreen::drawLine();
+        }
+        WiiUScreen::drawLine("Press Y to activate rescue mode:");
+        WiiUScreen::drawLine("  unreadable sectors will be filled with 0's and dumping continues");
+        WiiUScreen::drawLine("Press B to try again");
+        WiiUScreen::drawLine("Press X to abort");
     } else if (this->state == STATE_DUMP_DONE) {
         WiiUScreen::drawLine("Dumping done. Press A to return.");
+        if (driveReader != nullptr && !driveReader->skippedSectors.empty()) {
+            WiiUScreen::drawLine();
+            WiiUScreen::drawLinef("WARNING: %d unreadable sectors were filled with 0's!", driveReader->skippedSectors.size());
+            for (auto &[file, count] : skippedSectorsPerFile) {
+                WiiUScreen::drawLinef("  %s: %u sectors", file.c_str(), count);
+            }
+            WiiUScreen::drawLine("The affected files are damaged. The game may crash or glitch");
+            WiiUScreen::drawLine("when it uses this data.");
+        }
+        if (driveReader != nullptr && driveReader->recoveredSectors > 0) {
+            WiiUScreen::drawLine();
+            WiiUScreen::drawLinef("%u sectors were recovered by re-reading.", driveReader->recoveredSectors);
+        }
+        if (rescueLogSaved) {
+            WiiUScreen::drawLine();
+            WiiUScreen::drawLine("Details: rescue-log.txt in the dump folder");
+        }
     } else if (this->state == STATE_ABORT_CONFIRMATION) {
         WiiUScreen::drawLinef("Do you really want to abort the disc dumping?");
         WiiUScreen::drawLinef("");
@@ -224,6 +275,13 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
             this->setError(ERROR_OPEN_ODD1);
             return SUBSTATE_RUNNING;
         }
+        this->driveReader                   = discReaderOpt.value().get();
+        this->driveReader->onRescueProgress = [this](const DiscReaderDiscDrive::RescueStatus &status) {
+            this->rescueStatus    = status;
+            this->hasRescueStatus = true;
+            // Reading damaged sectors can take a while, keep the screen updated.
+            this->render();
+        };
         this->discReader = std::move(discReaderOpt.value());
         this->state      = STATE_PARSE_DISC_HEADER;
     } else if (this->state == STATE_PARSE_DISC_HEADER) {
@@ -357,7 +415,8 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
                 curContentIndex++;
                 return SUBSTATE_RUNNING;
             } else {
-                this->state = STATE_DUMP_DONE;
+                this->rescueLogSaved = writeRescueLog();
+                this->state          = STATE_DUMP_DONE;
                 return SUBSTATE_RUNNING;
             }
         }
@@ -366,7 +425,8 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
         if (this->contentFile == nullptr) {
             char bufApp[32];
             snprintf(bufApp, 31, "%08X.app", curContent->ID);
-            std::string appFileName = targetPath + "/" + bufApp;
+            std::string appFileName  = targetPath + "/" + bufApp;
+            this->currentAppFileName = bufApp;
 
             this->contentFile = std::make_unique<CFile>(appFileName, CFile::WriteOnly);
             if (!contentFile->isOpen()) {
@@ -401,10 +461,20 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
             toRead = READ_BUFFER_SIZE;
         }
 
+        const size_t skippedBefore = driveReader ? driveReader->skippedSectors.size() : 0;
         if (!dataProvider->readRawContent(curContent, readBuffer, curOffsetInContent, toRead)) {
+            if (driveReader != nullptr) {
+                // Let the user decide: retry, enable rescue mode or abort.
+                this->state = STATE_READ_ERROR_CONFIRM;
+                return SUBSTATE_RUNNING;
+            }
             this->setError(ERROR_READ_CONTENT);
             return SUBSTATE_RUNNING;
         }
+        if (driveReader != nullptr && driveReader->skippedSectors.size() > skippedBefore) {
+            skippedSectorsPerFile[currentAppFileName] += (uint32_t) (driveReader->skippedSectors.size() - skippedBefore);
+        }
+        this->hasRescueStatus = false;
 
         if (contentFile->write((const uint8_t *) readBuffer, toRead) != (int32_t) toRead) {
             this->setError(ERROR_WRITE_CONTENT);
@@ -429,6 +499,17 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
                 return ApplicationState::SUBSTATE_RETURN;
             }
         }
+    } else if (this->state == STATE_READ_ERROR_CONFIRM) {
+        if (buttonPressed(input, Input::BUTTON_Y)) {
+            // Enable rescue mode and read the same block again.
+            driveReader->skipUnreadableSectors = true;
+            this->state                        = STATE_DUMP_PARTITION_CONTENTS;
+        } else if (buttonPressed(input, Input::BUTTON_B)) {
+            this->state = STATE_DUMP_PARTITION_CONTENTS;
+        } else if (buttonPressed(input, Input::BUTTON_X)) {
+            this->state = STATE_ABORT_CONFIRMATION;
+        }
+        return ApplicationState::SUBSTATE_RUNNING;
     } else if (state == STATE_DUMP_DONE) {
         if (entrySelected(input)) {
             return ApplicationState::SUBSTATE_RETURN;
@@ -436,6 +517,37 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
     }
 
     return ApplicationState::SUBSTATE_RUNNING;
+}
+
+bool GMPartitionsDumperState::writeRescueLog() {
+    if (driveReader == nullptr || (driveReader->skippedSectors.empty() && driveReader->recoveredSectors == 0)) {
+        return false;
+    }
+    std::string path = targetPath + "/rescue-log.txt";
+    FILE *file       = fopen(path.c_str(), "w");
+    if (!file) {
+        return false;
+    }
+    auto sectors = driveReader->skippedSectors;
+    std::sort(sectors.begin(), sectors.end());
+    sectors.erase(std::unique(sectors.begin(), sectors.end()), sectors.end());
+
+    fprintf(file, "WUDD Rescue log\n");
+    fprintf(file, "Partition: %s\n", curPartition ? curPartition->getVolumeId().c_str() : "?");
+    fprintf(file, "Sectors recovered by re-reading: %u\n", (unsigned) driveReader->recoveredSectors);
+    fprintf(file, "Drive wake-ups / re-opens: %u\n", (unsigned) driveReader->driveWakeUps);
+    fprintf(file, "Skipped (unreadable) sectors: %u (%.2f MiB)\n", (unsigned) sectors.size(), sectors.size() * (SECTOR_SIZE / 1024.0 / 1024.0));
+    if (!sectors.empty()) {
+        fprintf(file, "WARNING: The following files contain 0's instead of the real data and are damaged:\n");
+        for (auto &[f, count] : skippedSectorsPerFile) {
+            fprintf(file, " %s: %u sectors\n", f.c_str(), (unsigned) count);
+        }
+        fprintf(file, "\nSkipped disc sectors:\n");
+        for (auto &line : DriveRescue::sectorsToRanges(sectors)) {
+            fprintf(file, " %s\n", line.c_str());
+        }
+    }
+    return fclose(file) == 0;
 }
 
 void GMPartitionsDumperState::setError(GMPartitionsDumperState::eErrorState err) {

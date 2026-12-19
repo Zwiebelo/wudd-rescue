@@ -1,0 +1,62 @@
+/****************************************************************************
+ * WUDD Rescue - helpers for dumping scratched discs
+ *
+ * This program is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ ****************************************************************************/
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace DriveRescue {
+    // How often a single sector is read before it's considered unreadable.
+    // The first bad sector of a damaged area gets more attempts, because
+    // scratched sectors are often readable on the 2nd or 3rd try.
+    constexpr uint32_t RETRIES_FIRST_BAD_SECTOR = 4;
+    // Inside a damaged area (previous sector was unreadable too) we only try
+    // twice, otherwise a long scratch takes forever.
+    constexpr uint32_t RETRIES_IN_BAD_AREA = 2;
+    // Before this attempt the drive is "woken up" (read a known good sector,
+    // re-open the drive if needed).
+    constexpr uint32_t WAKE_BEFORE_ATTEMPT = 2;
+    // Inside a damaged area the drive is woken up every N bad sectors.
+    constexpr uint32_t WAKE_EVERY_N_BAD_SECTORS = 16;
+    // After a read error we keep reading sector-by-sector for this many
+    // sectors, so a nearby damaged sector doesn't kill a whole 4 MiB block.
+    constexpr uint32_t SINGLE_SECTOR_TAIL = 64;
+    // In auto-skip mode: after this many unreadable sectors in a row we start
+    // skipping several sectors at once ...
+    constexpr uint32_t FAST_SKIP_THRESHOLD = 16;
+    // ... but never more than this many at once (64 * 32 KiB = 2 MiB).
+    constexpr uint32_t FAST_SKIP_MAX = 64;
+
+    /**
+     * Closes (if open) and re-opens /dev/odd01. Waits a bit between attempts
+     * so the drive can spin up again.
+     * @return true if the drive could be opened
+     */
+    bool reopenDrive(int32_t &fd);
+
+    /**
+     * Makes sure the drive is spinning and responding by reading sector 0
+     * (which was readable at the start of the dump). If that fails, the drive
+     * is re-opened and sector 0 is read again (up to 3 times).
+     * @return true if the drive responds
+     */
+    bool wakeDrive(int32_t &fd);
+
+    /**
+     * Reads sectors with a single attempt. Returns the FSA result (< 0 on error).
+     */
+    int32_t readRaw(int32_t fd, void *buffer, uint32_t sectorCount, uint64_t sectorOffset);
+
+    /**
+     * Converts a sorted list of sectors into readable ranges like
+     * "0x1234-0x1240 (13 sectors)".
+     */
+    std::vector<std::string> sectorsToRanges(const std::vector<uint64_t> &sectors);
+} // namespace DriveRescue

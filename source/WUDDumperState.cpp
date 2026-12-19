@@ -25,6 +25,7 @@
 #include <malloc.h>
 #include <mocha/fsa.h>
 #include <mocha/mocha.h>
+#include <utils/DriveRescue.h>
 #include <utils/StringTools.h>
 #include <utils/WiiUScreen.h>
 #include <utils/utils.h>
@@ -75,13 +76,15 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
     }
     if (this->state == STATE_OPEN_ODD1) {
         if (this->currentSector > 0) {
-            auto ret = FSAEx_RawOpenEx(gFSAClientHandle, "/dev/odd01", &(this->oddFd));
-            if (ret >= 0) {
-                // continue!
-                this->state = STATE_DUMP_DISC;
+            // Re-open the drive in the middle of a dump (e.g. after the user pressed B).
+            if (DriveRescue::reopenDrive(this->oddFd) && DriveRescue::wakeDrive(this->oddFd)) {
+                this->driveDead             = false;
+                this->currentSectorAttempts = 0;
+                this->readResult            = 0;
+                this->state                 = STATE_DUMP_DISC;
             } else {
-                this->oddFd = -1;
-                this->state = STATE_WAIT_USER_ERROR_CONFIRM;
+                this->driveDead = true;
+                this->state     = STATE_WAIT_USER_ERROR_CONFIRM;
             }
             return ApplicationState::SUBSTATE_RUNNING;
         }
@@ -167,48 +170,115 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
             return ApplicationState::SUBSTATE_RUNNING;
         }
 
-        this->state            = STATE_DUMP_DISC;
-        this->totalSectorCount = (WUD_FILE_SIZE / SECTOR_SIZE);
-        this->currentSector    = 0;
-        this->writtenSectors   = 0;
-        this->retryCount       = 10;
-        this->logFileName      = "";
-        this->logFileSaved     = false;
+        this->state                 = STATE_DUMP_DISC;
+        this->totalSectorCount      = (WUD_FILE_SIZE / SECTOR_SIZE);
+        this->currentSector         = 0;
+        this->writtenSectors        = 0;
+        this->retryCount            = 10;
+        this->singleSectorModeUntil = 0;
+        this->currentSectorAttempts = 0;
+        this->consecutiveBadSectors = 0;
+        this->recoveredSectors      = 0;
+        this->driveWakeUps          = 0;
+        this->driveDead             = false;
+        this->logFileName           = "";
+        this->logFileSaved          = false;
     } else if (this->state == STATE_DUMP_DISC) {
         if (buttonPressed(input, Input::BUTTON_X)) {
             this->state = STATE_ABORT_CONFIRMATION;
             return ApplicationState::SUBSTATE_RUNNING;
         }
 
-        size_t numSectors = this->currentSector + READ_NUM_SECTORS > this->totalSectorCount ? this->totalSectorCount - this->currentSector : READ_NUM_SECTORS;
-        if ((this->readResult = FSAEx_RawReadEx(gFSAClientHandle, sectorBuf, READ_SECTOR_SIZE, numSectors, this->currentSector, this->oddFd)) >= 0) {
+        if (this->oddFd < 0) {
+            // The drive was closed, try to get it back.
+            this->driveWakeUps++;
+            if (!DriveRescue::reopenDrive(this->oddFd) || !DriveRescue::wakeDrive(this->oddFd)) {
+                this->driveDead = true;
+                this->state     = STATE_WAIT_USER_ERROR_CONFIRM;
+                return ApplicationState::SUBSTATE_RUNNING;
+            }
+            this->driveDead = false;
+        }
+
+        // Near damaged areas we read sector-by-sector, so a single bad sector
+        // doesn't make a whole 4 MiB block fail.
+        const bool singleSectorMode = this->currentSector < this->singleSectorModeUntil;
+        const uint64_t remaining    = this->totalSectorCount - this->currentSector;
+        const uint32_t numSectors   = singleSectorMode ? 1 : (remaining < READ_NUM_SECTORS ? (uint32_t) remaining : READ_NUM_SECTORS);
+
+        this->readResult = DriveRescue::readRaw(this->oddFd, sectorBuf, numSectors, this->currentSector);
+        if (this->readResult >= 0) {
             auto curWrittenSectors = fileHandle->writeSector((const uint8_t *) this->sectorBuf, numSectors);
             if (curWrittenSectors < 0) {
                 this->setError(ERROR_WRITE_FAILED);
                 return ApplicationState::SUBSTATE_RUNNING;
             }
             wudFileHashes.processHashes(static_cast<const uint8_t *>(this->sectorBuf), numSectors * SECTOR_SIZE);
-            currentSector += numSectors;
+            if (this->currentSectorAttempts > 0) {
+                // This sector failed before, but a retry worked.
+                this->recoveredSectors++;
+            }
+            this->currentSector += numSectors;
             this->writtenSectors += curWrittenSectors;
+            this->currentSectorAttempts = 0;
+            this->consecutiveBadSectors = 0;
+            this->retryCount            = 10;
 
-            this->retryCount = 10;
-            if (this->currentSector >= this->totalSectorCount) {
-                this->state = STATE_DUMP_DISC_DONE_SAVING_REPORT;
-                if (!this->fileHandle->finalize()) {
-                    DEBUG_FUNCTION_LINE_ERR("Final flush failed");
-                    this->setError(ERROR_WRITE_FAILED);
-                    return ApplicationState::SUBSTATE_RUNNING;
-                }
-                this->wudFileHashes.finalize();
-            }
-        } else {
-            this->state = STATE_WAIT_USER_ERROR_CONFIRM;
-            if (this->oddFd >= 0) {
-                FSAEx_RawCloseEx(gFSAClientHandle, this->oddFd);
-                this->oddFd = -1;
-            }
+            finishDumpIfDone();
             return ApplicationState::SUBSTATE_RUNNING;
         }
+
+        // ---- Read error ----
+        if (!singleSectorMode) {
+            // A block of sectors failed. Don't give up on the whole block,
+            // read it again sector-by-sector to find the actual bad sector(s).
+            // The drive stays open, no data is skipped here.
+            this->singleSectorModeUntil = this->currentSector + numSectors + DriveRescue::SINGLE_SECTOR_TAIL;
+            this->currentSectorAttempts = 0;
+            this->readResult            = 0;
+            return ApplicationState::SUBSTATE_RUNNING;
+        }
+
+        this->currentSectorAttempts++;
+        const bool firstBadSectorOfArea = this->consecutiveBadSectors == 0;
+        const uint32_t maxAttempts      = firstBadSectorOfArea ? DriveRescue::RETRIES_FIRST_BAD_SECTOR : DriveRescue::RETRIES_IN_BAD_AREA;
+
+        if (this->currentSectorAttempts < maxAttempts) {
+            // Try again. Before the 2nd attempt make sure the drive is still spinning.
+            if (this->currentSectorAttempts + 1 == DriveRescue::WAKE_BEFORE_ATTEMPT &&
+                (firstBadSectorOfArea || (this->consecutiveBadSectors % DriveRescue::WAKE_EVERY_N_BAD_SECTORS) == 0)) {
+                this->driveWakeUps++;
+                if (!DriveRescue::wakeDrive(this->oddFd)) {
+                    this->driveDead = true;
+                    this->state     = STATE_WAIT_USER_ERROR_CONFIRM;
+                }
+            }
+            this->readResult = 0;
+            return ApplicationState::SUBSTATE_RUNNING;
+        }
+
+        // The sector is unreadable. Make sure the drive is still alive before we continue,
+        // so the next sector isn't "unreadable" just because the disc stopped spinning.
+        if (firstBadSectorOfArea || (this->consecutiveBadSectors % DriveRescue::WAKE_EVERY_N_BAD_SECTORS) == 0) {
+            this->driveWakeUps++;
+            if (!DriveRescue::wakeDrive(this->oddFd)) {
+                this->driveDead = true;
+                this->state     = STATE_WAIT_USER_ERROR_CONFIRM;
+                return ApplicationState::SUBSTATE_RUNNING;
+            }
+        }
+
+        if (this->autoSkipOnError) {
+            uint32_t toSkip = 1;
+            if (this->consecutiveBadSectors >= DriveRescue::FAST_SKIP_THRESHOLD) {
+                // Big damaged area: skip faster.
+                toSkip = this->consecutiveBadSectors < DriveRescue::FAST_SKIP_MAX ? this->consecutiveBadSectors : DriveRescue::FAST_SKIP_MAX;
+            }
+            skipSectors(toSkip);
+        } else {
+            this->state = STATE_WAIT_USER_ERROR_CONFIRM;
+        }
+        return ApplicationState::SUBSTATE_RUNNING;
     } else if (this->state == STATE_ABORT_CONFIRMATION) {
         if (buttonPressed(input, Input::BUTTON_B)) {
             this->state = STATE_DUMP_DISC;
@@ -224,42 +294,27 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
             }
         }
     } else if (this->state == STATE_WAIT_USER_ERROR_CONFIRM) {
-        if (this->autoSkipOnError) {
-            if (this->oddFd >= 0) {
-                FSAEx_RawCloseEx(gFSAClientHandle, this->oddFd);
-                this->oddFd = -1;
+        if (this->driveDead) {
+            // The drive doesn't respond at all, skipping makes no sense.
+            if (buttonPressed(input, Input::BUTTON_B)) {
+                this->readResult = 0;
+                this->state      = STATE_OPEN_ODD1;
+            } else if (buttonPressed(input, Input::BUTTON_X)) {
+                this->state = STATE_ABORT_CONFIRMATION;
             }
+            return ApplicationState::SUBSTATE_RUNNING;
         }
-        if (this->autoSkipOnError || (input->data.buttons_d & Input::BUTTON_A)) {
-            // this->log.fwrite("Skipped sector %d : 0x%ll016X-0x%ll016X, filled with 0's\n", this->currentSector, this->currentSector * READ_SECTOR_SIZE, (this->currentSector + 1) * READ_SECTOR_SIZE);
-            this->state = STATE_OPEN_ODD1;
-            this->skippedSectors.push_back(this->currentSector);
-            // We can't use seek because we may have cached values.
-
-            if (this->emptySector == nullptr) {
-                this->emptySector = memalign(0x100, READ_SECTOR_SIZE);
-                if (this->emptySector == nullptr) {
-                    this->setError(ERROR_MALLOC_FAILED);
-                    return ApplicationState::SUBSTATE_RUNNING;
-                }
-                memset(this->emptySector, 0, READ_SECTOR_SIZE);
-            }
-
-            auto curWrittenSectors = fileHandle->writeSector((uint8_t *) emptySector, 1);
-            if (curWrittenSectors < 0) {
-                this->setError(ERROR_WRITE_FAILED);
-                return ApplicationState::SUBSTATE_RUNNING;
-            }
-            wudFileHashes.processHashes((uint8_t *) emptySector, SECTOR_SIZE);
-
-            this->currentSector += 1;
-            this->writtenSectors += curWrittenSectors;
-            this->readResult = 0;
-        } else if (buttonPressed(input, Input::BUTTON_B)) {
-            this->state      = STATE_OPEN_ODD1;
-            this->readResult = 0;
+        if (buttonPressed(input, Input::BUTTON_A)) {
+            this->state = STATE_DUMP_DISC;
+            skipSectors(1);
         } else if (buttonPressed(input, Input::BUTTON_Y)) {
             this->autoSkipOnError = true;
+            this->state           = STATE_DUMP_DISC;
+            skipSectors(1);
+        } else if (buttonPressed(input, Input::BUTTON_B)) {
+            this->currentSectorAttempts = 0;
+            this->readResult            = 0;
+            this->state                 = STATE_DUMP_DISC;
         } else if (buttonPressed(input, Input::BUTTON_X)) {
             this->state = STATE_ABORT_CONFIRMATION;
             return ApplicationState::SUBSTATE_RUNNING;
@@ -292,7 +347,9 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
                                             tm.tm_year, tm.tm_mon + 1, tm.tm_mday,
                                             tm.tm_hour, tm.tm_min, tm.tm_sec);
 
-        log.disc.skippedSectors = this->skippedSectors;
+        log.disc.skippedSectors   = this->skippedSectors;
+        log.disc.recoveredSectors = this->recoveredSectors;
+        log.disc.driveWakeUps     = this->driveWakeUps;
 
         if (this->hasDiscKey) {
             FileHashes hashes;
@@ -362,18 +419,31 @@ void WUDDumperState::render() {
                                   1.0f / (writtenSectors / (float) this->currentSector));
         }
 
-        if (this->readResult < 0 || this->oddFd < 0) {
+        if (this->state == STATE_WAIT_USER_ERROR_CONFIRM) {
             WiiUScreen::drawLine();
-
-            if (this->oddFd < 0) {
-                WiiUScreen::drawLine("Failed to open disc, try again.");
+            if (this->driveDead || this->oddFd < 0) {
+                WiiUScreen::drawLine("The disc drive is not responding (disc stopped spinning?).");
+                WiiUScreen::drawLine("Wait a few seconds, then press B to wake it up and continue.");
+                WiiUScreen::drawLine("If that doesn't help: eject and re-insert the disc, then press B.");
             } else {
-                WiiUScreen::drawLinef("Error: Failed to read sector - Error %d", this->readResult);
+                WiiUScreen::drawLinef("Sector %llu is unreadable (error %d, tried %u times)", this->currentSector, this->readResult, this->currentSectorAttempts);
+                WiiUScreen::drawLine();
+                WiiUScreen::drawLine("Press A to skip this sector (will be replaced by 0's)");
+                WiiUScreen::drawLine("Press Y to activate auto-skip mode");
+                WiiUScreen::drawLine("Press B to try again");
             }
+        } else if (this->currentSector < this->singleSectorModeUntil) {
             WiiUScreen::drawLine();
-            WiiUScreen::drawLine("Press A to skip this sector (will be replaced by 0's)");
-            WiiUScreen::drawLine("Press Y to activate auto-skip mode");
-            WiiUScreen::drawLine("Press B to try again");
+            if (this->currentSectorAttempts > 0) {
+                WiiUScreen::drawLinef("Rescue mode: re-reading sector %llu (attempt %u)", this->currentSector, this->currentSectorAttempts + 1);
+            } else {
+                WiiUScreen::drawLinef("Rescue mode: reading sector-by-sector near damaged area");
+            }
+            if (this->consecutiveBadSectors > 0) {
+                WiiUScreen::drawLinef("Current damaged area: %u sectors", this->consecutiveBadSectors);
+            } else {
+                WiiUScreen::drawLine();
+            }
         } else {
             OSTime curTime       = OSGetTime();
             float remaining      = (WUD_FILE_SIZE - (READ_SECTOR_SIZE * this->currentSector)) / 1024.0f / 1024.0f;
@@ -383,12 +453,16 @@ void WUDDumperState::render() {
             int32_t seconds      = remainingSec % 60;
             int32_t hours        = remainingSec / 3600;
 
-            WiiUScreen::drawLinef("Speed: %.2f MiB/s ETA: %02dh %02dm %02ds", curSpeed, remaining, hours, minutes, seconds);
+            WiiUScreen::drawLinef("Speed: %.2f MiB/s ETA: %02dh %02dm %02ds", curSpeed, hours, minutes, seconds);
         }
 
         WiiUScreen::drawLine();
-        if (!this->skippedSectors.empty()) {
-            WiiUScreen::drawLinef("Skipped dumping %d sectors", this->skippedSectors.size());
+        if (!this->skippedSectors.empty() || this->recoveredSectors > 0) {
+            WiiUScreen::drawLinef("Skipped: %d sectors (%.2f MiB)  Recovered by retry: %u", this->skippedSectors.size(),
+                                  this->skippedSectors.size() * (READ_SECTOR_SIZE / 1024.0f / 1024.0f), this->recoveredSectors);
+            if (this->autoSkipOnError) {
+                WiiUScreen::drawLine("Auto-skip mode is active");
+            }
             WiiUScreen::drawLine();
         }
         WiiUScreen::drawLinef("Press X to abort");
@@ -410,6 +484,15 @@ void WUDDumperState::render() {
         }
 
         WiiUScreen::drawLine();
+        if (!this->skippedSectors.empty()) {
+            WiiUScreen::drawLinef("WARNING: %d unreadable sectors were filled with 0's!", this->skippedSectors.size());
+            WiiUScreen::drawLine("The dump is incomplete. Details are in the log file.");
+            WiiUScreen::drawLine();
+        }
+        if (this->recoveredSectors > 0) {
+            WiiUScreen::drawLinef("%u sectors were recovered by re-reading.", this->recoveredSectors);
+            WiiUScreen::drawLine();
+        }
 
         if (logFileSaved) {
             WiiUScreen::drawLinef("Log saved:");
@@ -430,6 +513,65 @@ void WUDDumperState::render() {
 
     ApplicationState::printFooter();
     WiiUScreen::flipBuffers();
+}
+
+bool WUDDumperState::finishDumpIfDone() {
+    if (this->currentSector < this->totalSectorCount) {
+        return false;
+    }
+    this->state = STATE_DUMP_DISC_DONE_SAVING_REPORT;
+    if (!this->fileHandle->finalize()) {
+        DEBUG_FUNCTION_LINE_ERR("Final flush failed");
+        this->setError(ERROR_WRITE_FAILED);
+        return true;
+    }
+    this->wudFileHashes.finalize();
+    return true;
+}
+
+bool WUDDumperState::skipSectors(uint32_t count) {
+    const uint64_t remaining = this->totalSectorCount - this->currentSector;
+    if (count > remaining) {
+        count = (uint32_t) remaining;
+    }
+    if (count == 0) {
+        finishDumpIfDone();
+        return true;
+    }
+
+    if (this->emptySector == nullptr) {
+        this->emptySector = memalign(0x100, READ_SECTOR_SIZE * DriveRescue::FAST_SKIP_MAX);
+        if (this->emptySector == nullptr) {
+            this->setError(ERROR_MALLOC_FAILED);
+            return false;
+        }
+        memset(this->emptySector, 0, READ_SECTOR_SIZE * DriveRescue::FAST_SKIP_MAX);
+    }
+    if (count > DriveRescue::FAST_SKIP_MAX) {
+        count = DriveRescue::FAST_SKIP_MAX;
+    }
+
+    auto curWrittenSectors = fileHandle->writeSector((uint8_t *) emptySector, count);
+    if (curWrittenSectors < 0) {
+        this->setError(ERROR_WRITE_FAILED);
+        return false;
+    }
+    wudFileHashes.processHashes((uint8_t *) emptySector, count * SECTOR_SIZE);
+
+    for (uint32_t i = 0; i < count; i++) {
+        this->skippedSectors.push_back(this->currentSector + i);
+    }
+    this->currentSector += count;
+    this->writtenSectors += curWrittenSectors;
+    this->consecutiveBadSectors += count;
+    this->currentSectorAttempts = 0;
+    this->readResult            = 0;
+    // Keep reading carefully (sector-by-sector) after a damaged area.
+    if (this->singleSectorModeUntil < this->currentSector + DriveRescue::SINGLE_SECTOR_TAIL) {
+        this->singleSectorModeUntil = this->currentSector + DriveRescue::SINGLE_SECTOR_TAIL;
+    }
+    finishDumpIfDone();
+    return true;
 }
 
 void WUDDumperState::setError(WUDDumperState::eErrorState err) {
@@ -541,10 +683,16 @@ bool WUDDumperState::writeLogFile(const char *filepath, const WuddLog &log) {
         fprintf(file, "No disc key saved\n");
     }
 
+    fprintf(file, "\n--Rescue info--\n");
+    fprintf(file, "Sectors recovered by re-reading: %u\n", (unsigned) log.disc.recoveredSectors);
+    fprintf(file, "Drive wake-ups / re-opens: %u\n", (unsigned) log.disc.driveWakeUps);
+    fprintf(file, "Skipped (unreadable) sectors: %u (%.2f MiB)\n", (unsigned) log.disc.skippedSectors.size(),
+            log.disc.skippedSectors.size() * (READ_SECTOR_SIZE / 1024.0 / 1024.0));
     if (!log.disc.skippedSectors.empty()) {
+        fprintf(file, "WARNING: This dump is incomplete! The hashes above will NOT match a clean dump.\n");
         fprintf(file, "\nSkipped sectors:\n");
-        for (auto &sector : log.disc.skippedSectors) {
-            fprintf(file, " Skipped sector %lld : 0x%ll016X-0x%ll016X, filled with 0's\n", sector, sector * READ_SECTOR_SIZE, (sector + 1) * READ_SECTOR_SIZE);
+        for (auto &line : DriveRescue::sectorsToRanges(log.disc.skippedSectors)) {
+            fprintf(file, " %s\n", line.c_str());
         }
     }
 

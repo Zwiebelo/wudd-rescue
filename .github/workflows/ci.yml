@@ -4,7 +4,10 @@ on:
   push:
     branches:
       - main
-    
+
+permissions:
+  contents: write
+
 jobs:
   clang-format:
     runs-on: ubuntu-22.04
@@ -45,7 +48,7 @@ jobs:
     - uses: actions/download-artifact@master
       with:
         name: wuhb-binary
-        path: wiiu/apps/wudd
+        path: wiiu/apps/wudd-rescue
     - name: zip artifact
       run: zip -r ${{ env.REPOSITORY_NAME }}_${{ env.DATETIME }}.zip wiiu
     - name: Create Release

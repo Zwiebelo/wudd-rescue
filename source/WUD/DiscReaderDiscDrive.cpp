@@ -18,9 +18,11 @@
 #include "utils/utils.h"
 #include <WUD/content/WiiUDiscContentsHeader.h>
 #include <common/common.h>
+#include <cstring>
 #include <malloc.h>
 #include <mocha/fsa.h>
 #include <mocha/mocha.h>
+#include <utils/DriveRescue.h>
 #include <utils/logger.h>
 #include <utils/rijndael.h>
 
@@ -75,8 +77,89 @@ DiscReaderDiscDrive::DiscReaderDiscDrive() : DiscReader() {
 }
 
 bool DiscReaderDiscDrive::readEncryptedSector(uint8_t *buffer, uint32_t block_cnt, uint32_t block_offset) const {
-    if (FSAEx_RawReadEx(gFSAClientHandle, buffer, READ_SECTOR_SIZE, block_cnt, block_offset, device_handle) < 0) {
-        return false;
+    return readSectorsRescue(buffer, block_cnt, block_offset);
+}
+
+bool DiscReaderDiscDrive::readSectorsRescue(uint8_t *buffer, uint32_t block_cnt, uint32_t block_offset) const {
+    if (block_cnt == 0) {
+        return true;
+    }
+    // device_handle is mutable, so the drive can be re-opened from this const function.
+    auto &fd = this->device_handle;
+
+    // Fast path: read everything at once. Skipped while we blindly skip a big damaged area.
+    if (blindSkipRemaining == 0 && DriveRescue::readRaw(fd, buffer, block_cnt, block_offset) >= 0) {
+        consecutiveBadSectors = 0;
+        return true;
+    }
+
+    // Something in this block is damaged, go sector-by-sector.
+    for (uint32_t i = 0; i < block_cnt; i++) {
+        const uint64_t sector = (uint64_t) block_offset + i;
+        uint8_t *dst          = buffer + ((size_t) i * READ_SECTOR_SIZE);
+
+        if (blindSkipRemaining > 0 && skipUnreadableSectors) {
+            // We're inside a big damaged area: skip without trying.
+            memset(dst, 0, READ_SECTOR_SIZE);
+            skippedSectors.push_back(sector);
+            blindSkipRemaining--;
+            consecutiveBadSectors++;
+            continue;
+        }
+        blindSkipRemaining = 0;
+
+        const bool firstBadSectorOfArea = consecutiveBadSectors == 0;
+        const uint32_t maxAttempts      = firstBadSectorOfArea ? DriveRescue::RETRIES_FIRST_BAD_SECTOR : DriveRescue::RETRIES_IN_BAD_AREA;
+        const bool shouldWake           = firstBadSectorOfArea || (consecutiveBadSectors % DriveRescue::WAKE_EVERY_N_BAD_SECTORS) == 0;
+
+        bool ok = false;
+        for (uint32_t attempt = 0; attempt < maxAttempts; attempt++) {
+            if (attempt > 0 && onRescueProgress) {
+                onRescueProgress({sector, attempt + 1, (uint32_t) skippedSectors.size(), recoveredSectors, fd >= 0});
+            }
+            if (attempt + 1 == DriveRescue::WAKE_BEFORE_ATTEMPT && shouldWake) {
+                driveWakeUps++;
+                DriveRescue::wakeDrive(fd);
+            }
+            if (DriveRescue::readRaw(fd, dst, 1, sector) >= 0) {
+                ok = true;
+                if (attempt > 0) {
+                    recoveredSectors++;
+                }
+                break;
+            }
+        }
+        if (ok) {
+            consecutiveBadSectors = 0;
+            continue;
+        }
+
+        // Unreadable. Make sure the drive still works before we blame the disc for the next sector.
+        if (shouldWake) {
+            driveWakeUps++;
+            if (!DriveRescue::wakeDrive(fd)) {
+                DEBUG_FUNCTION_LINE_ERR("Drive is not responding");
+                if (onRescueProgress) {
+                    onRescueProgress({sector, maxAttempts, (uint32_t) skippedSectors.size(), recoveredSectors, false});
+                }
+                return false;
+            }
+        }
+
+        if (!skipUnreadableSectors) {
+            DEBUG_FUNCTION_LINE_ERR("Sector %llu is unreadable", sector);
+            return false;
+        }
+
+        memset(dst, 0, READ_SECTOR_SIZE);
+        skippedSectors.push_back(sector);
+        consecutiveBadSectors++;
+        if (consecutiveBadSectors >= DriveRescue::FAST_SKIP_THRESHOLD) {
+            blindSkipRemaining = (consecutiveBadSectors < DriveRescue::FAST_SKIP_MAX ? consecutiveBadSectors : DriveRescue::FAST_SKIP_MAX) - 1;
+        }
+        if (onRescueProgress) {
+            onRescueProgress({sector, maxAttempts, (uint32_t) skippedSectors.size(), recoveredSectors, true});
+        }
     }
     return true;
 }
@@ -102,7 +185,7 @@ bool DiscReaderDiscDrive::readEncrypted(uint8_t *buf, uint64_t offset, uint32_t 
     }
     uint32_t block_cnt         = size >> 15;
     uint32_t offset_in_sectors = offset >> 15;
-    if (FSAEx_RawReadEx(gFSAClientHandle, buf, 0x8000, block_cnt, offset_in_sectors, device_handle) < 0) {
+    if (!readSectorsRescue(buf, block_cnt, offset_in_sectors)) {
         DEBUG_FUNCTION_LINE_ERR("Failed to read from Disc");
         return false;
     }
