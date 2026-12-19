@@ -197,6 +197,10 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
             this->state = STATE_ABORT_CONFIRMATION;
             return ApplicationState::SUBSTATE_RUNNING;
         }
+        if (buttonPressed(input, Input::BUTTON_Y)) {
+            // Auto-skip can be turned on at any time, not only after the first error.
+            this->autoSkipOnError = true;
+        }
 
         if (this->oddFd < 0) {
             // The drive was closed, try to get it back.
@@ -311,6 +315,8 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
             if (buttonPressed(input, Input::BUTTON_B) || deadMs >= DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS) {
                 this->readResult = 0;
                 this->state      = STATE_OPEN_ODD1;
+            } else if (buttonPressed(input, Input::BUTTON_Y)) {
+                this->autoSkipOnError = true;
             } else if (buttonPressed(input, Input::BUTTON_X)) {
                 this->state = STATE_ABORT_CONFIRMATION;
             }
@@ -439,6 +445,9 @@ void WUDDumperState::render() {
                 const auto leftSec = deadMs >= DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS ? 0 : (uint32_t) ((DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS - deadMs + 999) / 1000);
                 WiiUScreen::drawLinef("Trying to wake it up automatically in %u s (press B to try now).", leftSec);
                 WiiUScreen::drawLine("If that doesn't help: eject and re-insert the disc.");
+                if (!this->autoSkipOnError) {
+                    WiiUScreen::drawLine("Press Y to activate auto-skip mode");
+                }
             } else {
                 WiiUScreen::drawLinef("Sector %llu is unreadable (error %d, tried %u times)", this->currentSector, this->readResult, this->currentSectorAttempts);
                 WiiUScreen::drawLine();
@@ -474,12 +483,14 @@ void WUDDumperState::render() {
         if (!this->skippedSectors.empty() || this->recoveredSectors > 0) {
             WiiUScreen::drawLinef("Skipped: %d sectors (%.2f MiB)  Recovered by retry: %u", this->skippedSectors.size(),
                                   this->skippedSectors.size() * (READ_SECTOR_SIZE / 1024.0f / 1024.0f), this->recoveredSectors);
-            if (this->autoSkipOnError) {
-                WiiUScreen::drawLine("Auto-skip mode is active");
-            }
             WiiUScreen::drawLine();
         }
-        WiiUScreen::drawLinef("Press X to abort");
+        if (this->autoSkipOnError) {
+            WiiUScreen::drawLine("Auto-skip mode is active");
+            WiiUScreen::drawLinef("Press X to abort");
+        } else {
+            WiiUScreen::drawLinef("Press Y to activate auto-skip mode, X to abort");
+        }
     } else if (this->state == STATE_ABORT_CONFIRMATION) {
         WiiUScreen::drawLinef("Do you really want to abort the disc dumping?");
         WiiUScreen::drawLinef("");

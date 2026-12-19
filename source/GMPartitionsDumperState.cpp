@@ -173,7 +173,11 @@ void GMPartitionsDumperState::render() {
             WiiUScreen::drawLine("Rescue mode is active (unreadable sectors -> 0's)");
         }
         WiiUScreen::drawLine();
-        WiiUScreen::drawLine("Press X to abort the dumping");
+        if (driveReader != nullptr && !driveReader->skipUnreadableSectors) {
+            WiiUScreen::drawLine("Press Y to activate rescue mode, X to abort the dumping");
+        } else {
+            WiiUScreen::drawLine("Press X to abort the dumping");
+        }
 
     } else if (this->state == STATE_READ_ERROR_CONFIRM) {
         WiiUScreen::drawLinef("Failed to read %s", currentAppFileName.c_str());
@@ -391,6 +395,10 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
         if (buttonPressed(input, Input::BUTTON_X)) {
             this->state = STATE_ABORT_CONFIRMATION;
             return ApplicationState::SUBSTATE_RUNNING;
+        }
+        if (driveReader != nullptr && buttonPressed(input, Input::BUTTON_Y)) {
+            // Rescue mode can be turned on at any time, not only after the first error.
+            driveReader->skipUnreadableSectors = true;
         }
         // Get current content by index.
         if (curContent == nullptr) {
