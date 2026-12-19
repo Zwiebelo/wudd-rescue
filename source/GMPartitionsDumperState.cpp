@@ -181,7 +181,10 @@ void GMPartitionsDumperState::render() {
         WiiUScreen::drawLine();
         if (hasRescueStatus && !rescueStatus.driveResponding) {
             WiiUScreen::drawLine("The disc drive is not responding (disc stopped spinning?).");
-            WiiUScreen::drawLine("Wait a few seconds or eject/re-insert the disc, then press B.");
+            const auto deadMs  = OSTicksToMilliseconds(OSGetTime() - this->readErrorSince);
+            const auto leftSec = deadMs >= DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS ? 0 : (uint32_t) ((DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS - deadMs + 999) / 1000);
+            WiiUScreen::drawLinef("Trying to wake it up automatically in %u s (press B to try now).", leftSec);
+            WiiUScreen::drawLine("If that doesn't help: eject and re-insert the disc.");
             WiiUScreen::drawLine();
         }
         WiiUScreen::drawLine("Press Y to activate rescue mode:");
@@ -465,7 +468,8 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
         if (!dataProvider->readRawContent(curContent, readBuffer, curOffsetInContent, toRead)) {
             if (driveReader != nullptr) {
                 // Let the user decide: retry, enable rescue mode or abort.
-                this->state = STATE_READ_ERROR_CONFIRM;
+                this->state          = STATE_READ_ERROR_CONFIRM;
+                this->readErrorSince = OSGetTime();
                 return SUBSTATE_RUNNING;
             }
             this->setError(ERROR_READ_CONTENT);
@@ -508,6 +512,10 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
             this->state = STATE_DUMP_PARTITION_CONTENTS;
         } else if (buttonPressed(input, Input::BUTTON_X)) {
             this->state = STATE_ABORT_CONFIRMATION;
+        } else if (hasRescueStatus && !rescueStatus.driveResponding &&
+                   OSTicksToMilliseconds(OSGetTime() - this->readErrorSince) >= DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS) {
+            // The drive stopped responding: try to wake it up again automatically.
+            this->state = STATE_DUMP_PARTITION_CONTENTS;
         }
         return ApplicationState::SUBSTATE_RUNNING;
     } else if (state == STATE_DUMP_DONE) {

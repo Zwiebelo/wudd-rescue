@@ -25,6 +25,7 @@
 #include <WUD/NUSTitle.h>
 #include <WUD/entities/TMD/Content.h>
 #include <WUD/header/WiiUDiscHeader.h>
+#include <coreinit/time.h>
 #include <input/Input.h>
 #include <map>
 #include <memory>
@@ -124,6 +125,7 @@ public:
     // --- Rescue mode ---
     DiscReaderDiscDrive *driveReader = nullptr; // same object as discReader
     bool hasRescueStatus             = false;
+    OSTime readErrorSince            = 0;
     DiscReaderDiscDrive::RescueStatus rescueStatus{};
     // .app file name -> number of sectors filled with 0's
     std::map<std::string, uint32_t> skippedSectorsPerFile;

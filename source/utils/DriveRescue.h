@@ -33,6 +33,12 @@ namespace DriveRescue {
     constexpr uint32_t FAST_SKIP_THRESHOLD = 16;
     // ... but never more than this many at once (64 * 32 KiB = 2 MiB).
     constexpr uint32_t FAST_SKIP_MAX = 64;
+    // If the drive stopped responding, try again automatically after this
+    // many milliseconds (the user can press B to try right away).
+    constexpr uint32_t AUTO_RETRY_DEAD_DRIVE_MS = 8000;
+    // In auto-skip/rescue mode: if the drive stops responding this many times
+    // at the same sector, that sector is skipped instead of read again.
+    constexpr uint32_t MAX_DRIVE_DEATHS_PER_SECTOR = 2;
 
     /**
      * Closes (if open) and re-opens /dev/odd01. Waits a bit between attempts
@@ -47,7 +53,7 @@ namespace DriveRescue {
      * is re-opened and sector 0 is read again (up to 3 times).
      * @return true if the drive responds
      */
-    bool wakeDrive(int32_t &fd);
+    bool wakeDrive(int32_t &fd, uint64_t nearSector = 0);
 
     /**
      * Reads sectors with a single attempt. Returns the FSA result (< 0 on error).

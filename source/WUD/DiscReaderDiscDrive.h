@@ -58,6 +58,9 @@ private:
     bool readSectorsRescue(uint8_t *buffer, uint32_t block_cnt, uint32_t block_offset) const;
     mutable uint32_t consecutiveBadSectors = 0;
     mutable uint32_t blindSkipRemaining    = 0;
+    mutable uint64_t lastGoodSector        = 0;
+    mutable uint64_t deadAtSector          = 0;
+    mutable uint32_t deathsAtSector        = 0;
 
     bool IsReady() override;
     bool init_done                = false;

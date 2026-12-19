@@ -57,19 +57,61 @@ namespace DriveRescue {
         return false;
     }
 
-    bool wakeDrive(int32_t &fd) {
+    bool wakeDrive(int32_t &fd, uint64_t nearSector) {
         auto buffer = getWakeBuffer();
         if (buffer == nullptr) {
             return fd >= 0;
         }
-        for (uint32_t attempt = 0; attempt < 3; attempt++) {
-            if (fd >= 0 && readRaw(fd, buffer, 1, 0) >= 0) {
+        // Reading a sector close to the current position avoids a long seek.
+        // If that doesn't work, fall back to sector 0.
+        auto tryRead = [&]() -> bool {
+            if (fd < 0) {
+                return false;
+            }
+            if (readRaw(fd, buffer, 1, nearSector) >= 0) {
                 return true;
             }
-            DEBUG_FUNCTION_LINE_ERR("Drive did not respond, re-opening (attempt %d)", attempt + 1);
-            reopenDrive(fd);
+            return nearSector != 0 && readRaw(fd, buffer, 1, 0) >= 0;
+        };
+
+        // 1) Keep the drive open and give it time to spin up again on its own.
+        //    Closing/re-opening too early seems to make the disc stop completely.
+        static const uint32_t readDelaysMs[] = {0, 1500, 4000};
+        for (auto delay : readDelaysMs) {
+            if (fd < 0) {
+                break;
+            }
+            if (delay > 0) {
+                sleepMs(delay);
+            }
+            if (tryRead()) {
+                return true;
+            }
         }
-        return fd >= 0 && readRaw(fd, buffer, 1, 0) >= 0;
+
+        // 2) Re-open the drive and wait longer each time.
+        static const uint32_t reopenDelaysMs[] = {3000, 6000, 10000};
+        for (uint32_t attempt = 0; attempt < (sizeof(reopenDelaysMs) / sizeof(reopenDelaysMs[0])); attempt++) {
+            DEBUG_FUNCTION_LINE_ERR("Drive did not respond, re-opening (attempt %d)", attempt + 1);
+            if (fd >= 0) {
+                FSAEx_RawCloseEx(gFSAClientHandle, fd);
+                fd = -1;
+            }
+            sleepMs(reopenDelaysMs[attempt]);
+            int32_t newFd = -1;
+            if (FSAEx_RawOpenEx(gFSAClientHandle, "/dev/odd01", &newFd) < 0) {
+                continue;
+            }
+            fd = newFd;
+            // Directly after opening the drive may still be spinning up.
+            for (uint32_t i = 0; i < 2; i++) {
+                if (tryRead()) {
+                    return true;
+                }
+                sleepMs(2000);
+            }
+        }
+        return false;
     }
 
     std::vector<std::string> sectorsToRanges(const std::vector<uint64_t> &sectors) {

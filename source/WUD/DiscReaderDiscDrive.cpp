@@ -90,6 +90,7 @@ bool DiscReaderDiscDrive::readSectorsRescue(uint8_t *buffer, uint32_t block_cnt,
     // Fast path: read everything at once. Skipped while we blindly skip a big damaged area.
     if (blindSkipRemaining == 0 && DriveRescue::readRaw(fd, buffer, block_cnt, block_offset) >= 0) {
         consecutiveBadSectors = 0;
+        lastGoodSector        = (uint64_t) block_offset + block_cnt - 1;
         return true;
     }
 
@@ -108,6 +109,15 @@ bool DiscReaderDiscDrive::readSectorsRescue(uint8_t *buffer, uint32_t block_cnt,
         }
         blindSkipRemaining = 0;
 
+        if (skipUnreadableSectors && sector == deadAtSector && deathsAtSector >= DriveRescue::MAX_DRIVE_DEATHS_PER_SECTOR) {
+            // This sector made the drive stop responding several times, don't touch it again.
+            memset(dst, 0, READ_SECTOR_SIZE);
+            skippedSectors.push_back(sector);
+            deathsAtSector = 0;
+            consecutiveBadSectors++;
+            continue;
+        }
+
         const bool firstBadSectorOfArea = consecutiveBadSectors == 0;
         const uint32_t maxAttempts      = firstBadSectorOfArea ? DriveRescue::RETRIES_FIRST_BAD_SECTOR : DriveRescue::RETRIES_IN_BAD_AREA;
         const bool shouldWake           = firstBadSectorOfArea || (consecutiveBadSectors % DriveRescue::WAKE_EVERY_N_BAD_SECTORS) == 0;
@@ -119,7 +129,7 @@ bool DiscReaderDiscDrive::readSectorsRescue(uint8_t *buffer, uint32_t block_cnt,
             }
             if (attempt + 1 == DriveRescue::WAKE_BEFORE_ATTEMPT && shouldWake) {
                 driveWakeUps++;
-                DriveRescue::wakeDrive(fd);
+                DriveRescue::wakeDrive(fd, lastGoodSector);
             }
             if (DriveRescue::readRaw(fd, dst, 1, sector) >= 0) {
                 ok = true;
@@ -131,14 +141,21 @@ bool DiscReaderDiscDrive::readSectorsRescue(uint8_t *buffer, uint32_t block_cnt,
         }
         if (ok) {
             consecutiveBadSectors = 0;
+            lastGoodSector        = sector;
             continue;
         }
 
         // Unreadable. Make sure the drive still works before we blame the disc for the next sector.
         if (shouldWake) {
             driveWakeUps++;
-            if (!DriveRescue::wakeDrive(fd)) {
+            if (!DriveRescue::wakeDrive(fd, lastGoodSector)) {
                 DEBUG_FUNCTION_LINE_ERR("Drive is not responding");
+                if (deadAtSector == sector) {
+                    deathsAtSector++;
+                } else {
+                    deadAtSector   = sector;
+                    deathsAtSector = 1;
+                }
                 if (onRescueProgress) {
                     onRescueProgress({sector, maxAttempts, (uint32_t) skippedSectors.size(), recoveredSectors, false});
                 }

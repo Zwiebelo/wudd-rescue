@@ -77,14 +77,20 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
     if (this->state == STATE_OPEN_ODD1) {
         if (this->currentSector > 0) {
             // Re-open the drive in the middle of a dump (e.g. after the user pressed B).
-            if (DriveRescue::reopenDrive(this->oddFd) && DriveRescue::wakeDrive(this->oddFd)) {
+            if (DriveRescue::wakeDrive(this->oddFd, this->lastGoodSector)) {
                 this->driveDead             = false;
                 this->currentSectorAttempts = 0;
                 this->readResult            = 0;
                 this->state                 = STATE_DUMP_DISC;
+                if (this->autoSkipOnError && this->deathsAtSector >= DriveRescue::MAX_DRIVE_DEATHS_PER_SECTOR &&
+                    this->deadAtSector == this->currentSector) {
+                    // This sector keeps killing the drive, don't touch it again.
+                    this->deathsAtSector = 0;
+                    skipSectors(1);
+                }
             } else {
-                this->driveDead = true;
-                this->state     = STATE_WAIT_USER_ERROR_CONFIRM;
+                markDriveDead();
+                this->state = STATE_WAIT_USER_ERROR_CONFIRM;
             }
             return ApplicationState::SUBSTATE_RUNNING;
         }
@@ -181,6 +187,9 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
         this->recoveredSectors      = 0;
         this->driveWakeUps          = 0;
         this->driveDead             = false;
+        this->lastGoodSector        = 0;
+        this->deadAtSector          = 0;
+        this->deathsAtSector        = 0;
         this->logFileName           = "";
         this->logFileSaved          = false;
     } else if (this->state == STATE_DUMP_DISC) {
@@ -192,9 +201,9 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
         if (this->oddFd < 0) {
             // The drive was closed, try to get it back.
             this->driveWakeUps++;
-            if (!DriveRescue::reopenDrive(this->oddFd) || !DriveRescue::wakeDrive(this->oddFd)) {
-                this->driveDead = true;
-                this->state     = STATE_WAIT_USER_ERROR_CONFIRM;
+            if (!DriveRescue::wakeDrive(this->oddFd, this->lastGoodSector)) {
+                markDriveDead();
+                this->state = STATE_WAIT_USER_ERROR_CONFIRM;
                 return ApplicationState::SUBSTATE_RUNNING;
             }
             this->driveDead = false;
@@ -218,6 +227,7 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
                 // This sector failed before, but a retry worked.
                 this->recoveredSectors++;
             }
+            this->lastGoodSector = this->currentSector + numSectors - 1;
             this->currentSector += numSectors;
             this->writtenSectors += curWrittenSectors;
             this->currentSectorAttempts = 0;
@@ -248,9 +258,9 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
             if (this->currentSectorAttempts + 1 == DriveRescue::WAKE_BEFORE_ATTEMPT &&
                 (firstBadSectorOfArea || (this->consecutiveBadSectors % DriveRescue::WAKE_EVERY_N_BAD_SECTORS) == 0)) {
                 this->driveWakeUps++;
-                if (!DriveRescue::wakeDrive(this->oddFd)) {
-                    this->driveDead = true;
-                    this->state     = STATE_WAIT_USER_ERROR_CONFIRM;
+                if (!DriveRescue::wakeDrive(this->oddFd, this->lastGoodSector)) {
+                    markDriveDead();
+                    this->state = STATE_WAIT_USER_ERROR_CONFIRM;
                 }
             }
             this->readResult = 0;
@@ -261,9 +271,9 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
         // so the next sector isn't "unreadable" just because the disc stopped spinning.
         if (firstBadSectorOfArea || (this->consecutiveBadSectors % DriveRescue::WAKE_EVERY_N_BAD_SECTORS) == 0) {
             this->driveWakeUps++;
-            if (!DriveRescue::wakeDrive(this->oddFd)) {
-                this->driveDead = true;
-                this->state     = STATE_WAIT_USER_ERROR_CONFIRM;
+            if (!DriveRescue::wakeDrive(this->oddFd, this->lastGoodSector)) {
+                markDriveDead();
+                this->state = STATE_WAIT_USER_ERROR_CONFIRM;
                 return ApplicationState::SUBSTATE_RUNNING;
             }
         }
@@ -296,7 +306,9 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
     } else if (this->state == STATE_WAIT_USER_ERROR_CONFIRM) {
         if (this->driveDead) {
             // The drive doesn't respond at all, skipping makes no sense.
-            if (buttonPressed(input, Input::BUTTON_B)) {
+            // Try again automatically after a few seconds, or right away with B.
+            const auto deadMs = OSTicksToMilliseconds(OSGetTime() - this->driveDeadSince);
+            if (buttonPressed(input, Input::BUTTON_B) || deadMs >= DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS) {
                 this->readResult = 0;
                 this->state      = STATE_OPEN_ODD1;
             } else if (buttonPressed(input, Input::BUTTON_X)) {
@@ -423,8 +435,10 @@ void WUDDumperState::render() {
             WiiUScreen::drawLine();
             if (this->driveDead || this->oddFd < 0) {
                 WiiUScreen::drawLine("The disc drive is not responding (disc stopped spinning?).");
-                WiiUScreen::drawLine("Wait a few seconds, then press B to wake it up and continue.");
-                WiiUScreen::drawLine("If that doesn't help: eject and re-insert the disc, then press B.");
+                const auto deadMs  = OSTicksToMilliseconds(OSGetTime() - this->driveDeadSince);
+                const auto leftSec = deadMs >= DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS ? 0 : (uint32_t) ((DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS - deadMs + 999) / 1000);
+                WiiUScreen::drawLinef("Trying to wake it up automatically in %u s (press B to try now).", leftSec);
+                WiiUScreen::drawLine("If that doesn't help: eject and re-insert the disc.");
             } else {
                 WiiUScreen::drawLinef("Sector %llu is unreadable (error %d, tried %u times)", this->currentSector, this->readResult, this->currentSectorAttempts);
                 WiiUScreen::drawLine();
@@ -527,6 +541,17 @@ bool WUDDumperState::finishDumpIfDone() {
     }
     this->wudFileHashes.finalize();
     return true;
+}
+
+void WUDDumperState::markDriveDead() {
+    this->driveDead      = true;
+    this->driveDeadSince = OSGetTime();
+    if (this->deadAtSector == this->currentSector) {
+        this->deathsAtSector++;
+    } else {
+        this->deadAtSector   = this->currentSector;
+        this->deathsAtSector = 1;
+    }
 }
 
 bool WUDDumperState::skipSectors(uint32_t count) {

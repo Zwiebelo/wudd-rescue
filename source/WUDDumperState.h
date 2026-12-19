@@ -23,6 +23,7 @@
 
 #include <array>
 #include <common/common.h>
+#include <coreinit/time.h>
 #include <input/Input.h>
 #include <map>
 #include <memory>
@@ -151,6 +152,13 @@ public:
 
     // Fills `count` sectors with 0's, starting at currentSector.
     bool skipSectors(uint32_t count);
+
+    void markDriveDead();
+    // Last sector that was read successfully (used to wake up the drive without a long seek).
+    uint64_t lastGoodSector = 0;
+    OSTime driveDeadSince   = 0;
+    uint64_t deadAtSector   = 0;
+    uint32_t deathsAtSector = 0;
     // Called after the last sector was handled.
     bool finishDumpIfDone();
 
