@@ -185,6 +185,7 @@ void GMPartitionsDumperState::render() {
         WiiUScreen::drawLine();
         if (hasRescueStatus && !rescueStatus.driveResponding) {
             WiiUScreen::drawLine("The disc drive is not responding (disc stopped spinning?).");
+            WiiUScreen::drawLinef("Drive state: %s", DriveRescue::odmDriveStateName(DriveRescue::lastDriveState()));
             const auto deadMs  = OSTicksToMilliseconds(OSGetTime() - this->readErrorSince);
             const auto leftSec = deadMs >= DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS ? 0 : (uint32_t) ((DriveRescue::AUTO_RETRY_DEAD_DRIVE_MS - deadMs + 999) / 1000);
             WiiUScreen::drawLinef("Trying to wake it up automatically in %u s (press B to try now).", leftSec);

@@ -47,6 +47,38 @@ namespace DriveRescue {
      */
     bool reopenDrive(int32_t &fd);
 
+    // --- Optical drive manager (/dev/odm), see https://wiiubrew.org/wiki//dev/odm ---
+    // Drive states as returned by ODMGetDriveState (ioctl 0x04).
+    enum OdmDriveState : int32_t {
+        ODM_STATE_UNKNOWN             = -1,
+        ODM_STATE_NONE                = 0,
+        ODM_STATE_INITIAL             = 1,
+        ODM_STATE_AUTHENTICATION      = 2,
+        ODM_STATE_WAIT_FOR_DISC_READY = 3,
+        ODM_STATE_CAFE_DISC           = 4,
+        ODM_STATE_RVL_DISC            = 5,
+        ODM_STATE_CLEANING_DISC       = 6,
+        ODM_STATE_INVALID_DISC        = 8,
+        ODM_STATE_DIRTY_DISC          = 9,
+        ODM_STATE_NO_DISC             = 10,
+        ODM_STATE_INVALID_DRIVE       = 11,
+        ODM_STATE_FATAL               = 12,
+        ODM_STATE_HARD_FATAL          = 13,
+        ODM_STATE_SHUTDOWN            = 14,
+    };
+
+    // Returns the current drive state (ODM_STATE_UNKNOWN if it couldn't be read).
+    int32_t odmGetDriveState();
+
+    // Human readable name of a drive state.
+    const char *odmDriveStateName(int32_t state);
+
+    // The drive state seen during the last wake-up attempt (for the UI / log).
+    int32_t lastDriveState();
+
+    // Asks the drive firmware to spin the disc up again (ODMAwakeMotor + ODMControlMotor(START)).
+    void odmSpinUp();
+
     /**
      * Makes sure the drive is spinning and responding by reading sector 0
      * (which was readable at the start of the dump). If that fails, the drive
