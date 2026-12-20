@@ -22,9 +22,9 @@
 
 #define SPLIT_SIZE (0x80000000)
 
-WriteOnlyFileWithCache::WriteOnlyFileWithCache(const char *path, int32_t cacheSize, bool split) : CFile(split ? std::string(path) + ".part01" : path, WriteOnly),
-                                                                                                  splitFile(split),
-                                                                                                  originalPath(path) {
+WriteOnlyFileWithCache::WriteOnlyFileWithCache(const char *path, int32_t cacheSize, bool split, bool resume) : CFile(split ? std::string(path) + ".part01" : path, resume ? ReadWrite : WriteOnly),
+                                                                                                               splitFile(split),
+                                                                                                               originalPath(path) {
     if (!this->isOpen()) {
         return;
     }
@@ -132,6 +132,32 @@ int32_t WriteOnlyFileWithCache::write(const uint8_t *addr, size_t writeSize) {
         written += curWrite;
     } while (toWrite > 0);
     return written;
+}
+
+bool WriteOnlyFileWithCache::resumeAt(uint64_t absolutePos) {
+    if (!this->isOpen()) {
+        return false;
+    }
+    if (!flush()) {
+        return false;
+    }
+    if (splitFile) {
+        const auto newPart = (int32_t) (absolutePos / SPLIT_SIZE) + 1;
+        for (int32_t p = 1; p <= newPart; p++) {
+            paths.insert(string_format("%s.part%02d", originalPath.c_str(), p));
+        }
+        if (newPart != part) {
+            part                   = newPart;
+            const auto newFilePath = string_format("%s.part%02d", originalPath.c_str(), part);
+            // The part might not exist yet if we stopped exactly at a part boundary.
+            if (this->open(newFilePath, ReadWrite) < 0 && this->open(newFilePath, WriteOnly) < 0) {
+                DEBUG_FUNCTION_LINE_ERR("Failed to open %s for resuming", newFilePath.c_str());
+                return false;
+            }
+        }
+        return CFile::seek((int64_t) (absolutePos % SPLIT_SIZE), SEEK_SET) >= 0;
+    }
+    return CFile::seek((int64_t) absolutePos, SEEK_SET) >= 0;
 }
 
 int32_t WriteOnlyFileWithCache::seek(int64_t offset, int32_t origin) {

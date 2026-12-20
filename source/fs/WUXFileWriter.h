@@ -16,6 +16,8 @@
  ****************************************************************************/
 #pragma once
 
+#include <vector>
+
 #include "WUDFileWriter.h"
 #include "utils/utils.h"
 #include <map>
@@ -34,6 +36,24 @@ typedef struct {
 class WUXFileWriter : public WUDFileWriter {
 public:
     WUXFileWriter(const char *string, int32_t cacheSize, int32_t pSectorSize, bool split = false);
+
+    // Continues an unfinished .wux. indexTable holds the entries for the first currentSector sectors.
+    WUXFileWriter(const char *string, int32_t cacheSize, int32_t pSectorSize, bool split,
+                  uint32_t resumeCurrentSector, uint32_t resumeWrittenSector, const std::vector<uint32_t> &resumeIndexTable);
+
+    // Offset of the first data sector in the .wux file.
+    static uint64_t dataStartOffset(uint32_t sectorSize);
+
+    [[nodiscard]] uint32_t getCurrentSector() const {
+        return currentSector;
+    }
+    [[nodiscard]] uint32_t getWrittenSector() const {
+        return writtenSector;
+    }
+    // Sector index table (big endian entries), valid for the first getCurrentSector() sectors.
+    [[nodiscard]] const uint32_t *getIndexTable() const {
+        return (const uint32_t *) sectorIndexTable;
+    }
 
     ~WUXFileWriter() override;
 

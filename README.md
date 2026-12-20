@@ -19,6 +19,13 @@ A fork of [WUDD](https://github.com/wiiu-env/wudd) by Maschell that is much bett
 * An unreadable sector no longer aborts the dump. Instead you get a prompt: **Y** = rescue mode (unreadable sectors are filled with zeros), **B** = try again, **X** = abort. Rescue mode can also be turned on with **Y** at any time while dumping.
 * At the end the dumper shows which .app files are affected and writes `rescue-log.txt` to the dump folder.
 
+**Resume after a restart (optional)**
+* If the console marks the disc as dirty (`DIRTY_DISC`), no software can wake the drive up anymore, only a restart helps. So the dumper saves its progress every 256 MiB, when the drive stops responding and when you abort with **X**.
+* After restarting the console, start the same dump again. If an unfinished dump of this disc is found, you're asked: **A** = continue where it stopped, **B** = start over.
+* WUD/WUX: continues at the saved sector. A continued dump has no MD5/SHA1 hashes of the whole disc. A continued .wux may be slightly bigger, because sectors from before the restart are not de-duplicated against new ones.
+* .app: files that were finished before are not dumped again (listed in `resume-done.txt` in the partition folder); the file that was being dumped starts over.
+* Tip: abort with **X** before restarting, so all data is properly written to the SD card.
+
 **Log**
 * The log now shows how many sectors were recovered by re-reading and how many were skipped. Skipped sectors are listed as ranges instead of line by line.
 

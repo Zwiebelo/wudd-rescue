@@ -20,6 +20,7 @@
 #include "fs/WUXFileWriter.h"
 #include "fs/WriteOnlyFileWithCache.h"
 #include "hash/FileHashes.h"
+#include "utils/ResumeState.h"
 
 #include <array>
 #include <common/common.h>
@@ -27,12 +28,14 @@
 #include <input/Input.h>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
-#define READ_NUM_SECTORS         128
-#define WRITE_BUFFER_NUM_SECTORS 128
-#define WUD_FILE_SIZE            0x5D3A00000L
+#define READ_NUM_SECTORS            128
+#define WRITE_BUFFER_NUM_SECTORS    128
+#define RESUME_SAVE_EVERY_N_SECTORS 8192 // 256 MiB
+#define WUD_FILE_SIZE               0x5D3A00000L
 
 class IWUDFileWriter;
 class WUDDumperState : public ApplicationState {
@@ -56,6 +59,7 @@ public:
         STATE_WAIT_USER_ERROR_CONFIRM,
         STATE_DUMP_DISC,
         STATE_ABORT_CONFIRMATION,
+        STATE_RESUME_CONFIRMATION,
     };
 
     enum eErrorState {
@@ -75,6 +79,7 @@ public:
         std::vector<uint64_t> skippedSectors;
         uint32_t recoveredSectors{};
         uint32_t driveWakeUps{};
+        bool resumed = false;
     };
     struct KeyInfo {
         std::string filepath;
@@ -160,6 +165,17 @@ public:
     uint64_t deadAtSector              = 0;
     uint32_t deathsAtSector            = 0;
     uint32_t badSectorsSinceAliveCheck = 0;
+
+    // --- Resume unfinished dumps ---
+    std::string getDumpFilePath();
+    std::string getResumeFilePath();
+    // Saves the current progress so the dump can be continued after a restart.
+    void saveResumeInfo();
+    bool resumeChecked = false; // already looked for a resume file
+    bool resumeChosen  = false; // the user wants to continue the unfinished dump
+    bool resumed       = false; // this dump was continued (hashes are not available)
+    std::optional<ResumeState::WudResume> pendingResume;
+    uint64_t lastResumeSaveSector = 0;
     // Called after the last sector was handled.
     bool finishDumpIfDone();
 

@@ -21,11 +21,13 @@
 
 class WUDFileWriter : public IWUDFileWriter, public WriteOnlyFileWithCache {
 public:
-    WUDFileWriter(const char *string, int32_t cacheSize, int32_t sectorSize, bool split = false);
+    WUDFileWriter(const char *string, int32_t cacheSize, int32_t sectorSize, bool split = false, bool resume = false);
     ~WUDFileWriter() override = default;
     int32_t writeSector(const uint8_t *sector_buf, size_t size) override;
 
     bool finalize() override;
+
+    bool flushToDisk() override;
 
     [[nodiscard]] std::set<std::string> getPaths() const override;
 

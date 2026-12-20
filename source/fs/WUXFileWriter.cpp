@@ -71,6 +71,47 @@ WUXFileWriter::WUXFileWriter(const char *path, int32_t cacheSize, int32_t sector
 }
 
 
+uint64_t WUXFileWriter::dataStartOffset(uint32_t sectorSize) {
+    uint64_t tableEnd = sizeof(wuxHeader_t) + (WUD_FILE_SIZE / sectorSize) * 4;
+    return ROUNDUP(tableEnd, sectorSize);
+}
+
+WUXFileWriter::WUXFileWriter(const char *path, int32_t cacheSize, int32_t sectorSize, bool split,
+                             uint32_t resumeCurrentSector, uint32_t resumeWrittenSector, const std::vector<uint32_t> &resumeIndexTable)
+    : WUDFileWriter(path, cacheSize, sectorSize, split, true) {
+    if (!isOpen()) {
+        return;
+    }
+    this->sectorTableStart = sizeof(wuxHeader_t);
+    this->totalSectorCount = WUD_FILE_SIZE / this->sectorSize;
+    this->sectorTableEnd   = dataStartOffset(this->sectorSize);
+
+    if (resumeIndexTable.size() < resumeCurrentSector || resumeCurrentSector > totalSectorCount) {
+        DEBUG_FUNCTION_LINE_ERR("Invalid resume data");
+        WUDFileWriter::close();
+        return;
+    }
+
+    this->sectorIndexTable = (void *) memalign(0x40, ROUNDUP(totalSectorCount * 4, 0x40));
+    if (sectorIndexTable == nullptr) {
+        DEBUG_FUNCTION_LINE_ERR("Failed to alloc");
+        WUDFileWriter::close();
+        return;
+    }
+    memset(this->sectorIndexTable, 0, totalSectorCount * 4);
+    memcpy(this->sectorIndexTable, resumeIndexTable.data(), (size_t) resumeCurrentSector * 4);
+    this->currentSector = resumeCurrentSector;
+    this->writtenSector = resumeWrittenSector;
+    // The de-duplication map is not restored: sectors after the resume point are simply
+    // not de-duplicated against sectors before it. The .wux stays valid, just a bit bigger.
+    this->hashMap.clear();
+
+    if (!resumeAt(this->sectorTableEnd + (uint64_t) this->writtenSector * this->sectorSize)) {
+        DEBUG_FUNCTION_LINE_ERR("Failed to seek for resuming");
+        WUDFileWriter::close();
+    }
+}
+
 int32_t WUXFileWriter::writeSector(const uint8_t *buffer, uint32_t numberOfSectors) {
     if (!isOpen()) {
         DEBUG_FUNCTION_LINE_ERR("Failed to write sector, file is not open");

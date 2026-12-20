@@ -17,8 +17,8 @@
 #include "WUDFileWriter.h"
 #include <utils/logger.h>
 
-WUDFileWriter::WUDFileWriter(const char *path, int32_t cacheSize, int32_t pSectorSize, bool split) : WriteOnlyFileWithCache(path, cacheSize, split),
-                                                                                                     sectorSize(pSectorSize) {
+WUDFileWriter::WUDFileWriter(const char *path, int32_t cacheSize, int32_t pSectorSize, bool split, bool resume) : WriteOnlyFileWithCache(path, cacheSize, split, resume),
+                                                                                                                  sectorSize(pSectorSize) {
 }
 
 int32_t WUDFileWriter::writeSector(const uint8_t *buffer, uint32_t numberOfSectors) {
@@ -41,6 +41,10 @@ bool WUDFileWriter::finalize() {
     return true;
 }
 
+
+bool WUDFileWriter::flushToDisk() {
+    return this->isOpen() && this->flush();
+}
 
 std::set<std::string> WUDFileWriter::getPaths() const {
     return getPathsInternal();

@@ -26,6 +26,7 @@
 #include <mocha/fsa.h>
 #include <mocha/mocha.h>
 #include <utils/DriveRescue.h>
+#include <utils/ResumeState.h>
 #include <utils/StringTools.h>
 
 #define READ_BUFFER_SIZE (SECTOR_SIZE * 128)
@@ -196,6 +197,11 @@ void GMPartitionsDumperState::render() {
         WiiUScreen::drawLine("  unreadable sectors will be filled with 0's and dumping continues");
         WiiUScreen::drawLine("Press B to try again");
         WiiUScreen::drawLine("Press X to abort");
+    } else if (this->state == STATE_RESUME_CONFIRMATION) {
+        WiiUScreen::drawLinef("Found an unfinished dump of this partition (%u files already done).", (uint32_t) resumeDoneFiles.size());
+        WiiUScreen::drawLine();
+        WiiUScreen::drawLine("Press A to continue (finished files are not dumped again)");
+        WiiUScreen::drawLine("Press B to start over");
     } else if (this->state == STATE_DUMP_DONE) {
         WiiUScreen::drawLine("Dumping done. Press A to return.");
         if (driveReader != nullptr && !driveReader->skippedSectors.empty()) {
@@ -350,6 +356,26 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
                 return SUBSTATE_RUNNING;
             }
 
+            // Did an earlier dump of this partition stop in the middle?
+            this->resumeActive = false;
+            this->resumeDoneFiles.clear();
+            for (auto &line : ResumeState::loadLines(getResumeFilePath())) {
+                uint32_t skipped = 0;
+                char name[64]    = {};
+                if (sscanf(line.c_str(), "%63s %u", name, &skipped) >= 1) {
+                    this->resumeDoneFiles[name] = skipped;
+                }
+            }
+            this->state = this->resumeDoneFiles.empty() ? STATE_DUMP_PARTITION_TMD : STATE_RESUME_CONFIRMATION;
+        }
+    } else if (this->state == STATE_RESUME_CONFIRMATION) {
+        if (buttonPressed(input, Input::BUTTON_A)) {
+            this->resumeActive = true;
+            this->state        = STATE_DUMP_PARTITION_TMD;
+        } else if (buttonPressed(input, Input::BUTTON_B)) {
+            this->resumeActive = false;
+            this->resumeDoneFiles.clear();
+            ResumeState::remove(getResumeFilePath());
             this->state = STATE_DUMP_PARTITION_TMD;
         }
     } else if (this->state == STATE_DUMP_PARTITION_TMD) {
@@ -415,7 +441,13 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
         uint32_t size = ROUNDUP(curContent->encryptedFileSize, 16);
         if (curOffsetInContent >= size) {
             // Close current file
-            this->contentFile->close();
+            if (this->contentFile) {
+                this->contentFile->close();
+                // Remember that this file is complete, so it doesn't have to be dumped again after a restart.
+                auto skippedIt = skippedSectorsPerFile.find(currentAppFileName);
+                ResumeState::appendLine(getResumeFilePath(), string_format("%s %u", currentAppFileName.c_str(),
+                                                                           skippedIt != skippedSectorsPerFile.end() ? skippedIt->second : 0));
+            }
             // Free content
             this->contentFile.reset();
             this->curContent.reset();
@@ -428,7 +460,8 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
                 return SUBSTATE_RUNNING;
             } else {
                 this->rescueLogSaved = writeRescueLog();
-                this->state          = STATE_DUMP_DONE;
+                ResumeState::remove(getResumeFilePath());
+                this->state = STATE_DUMP_DONE;
                 return SUBSTATE_RUNNING;
             }
         }
@@ -439,6 +472,18 @@ ApplicationState::eSubState GMPartitionsDumperState::update(Input *input) {
             snprintf(bufApp, 31, "%08X.app", curContent->ID);
             std::string appFileName  = targetPath + "/" + bufApp;
             this->currentAppFileName = bufApp;
+
+            if (this->resumeActive) {
+                auto doneIt = resumeDoneFiles.find(bufApp);
+                if (doneIt != resumeDoneFiles.end() && ResumeState::dumpFileSize(appFileName, false) == size) {
+                    // Already dumped completely before the restart, skip it.
+                    if (doneIt->second > 0) {
+                        skippedSectorsPerFile[bufApp] += doneIt->second;
+                    }
+                    curOffsetInContent = size;
+                    return SUBSTATE_RUNNING;
+                }
+            }
 
             this->contentFile = std::make_unique<CFile>(appFileName, CFile::WriteOnly);
             if (!contentFile->isOpen()) {

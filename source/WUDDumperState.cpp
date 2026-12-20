@@ -159,8 +159,39 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
             setError(ERROR_WRITE_FAILED);
             return ApplicationState::SUBSTATE_RUNNING;
         }
+        if (!this->resumeChecked && targetFormat != DUMP_STUB) {
+            // Is there an unfinished dump of this disc we could continue?
+            this->resumeChecked = true;
+            auto resumeOpt      = ResumeState::loadWud(getResumeFilePath());
+            if (resumeOpt && resumeOpt->format == (uint32_t) targetFormat && resumeOpt->discId == std::string((char *) &discId[0]) &&
+                resumeOpt->currentSector > 0 && resumeOpt->currentSector < (WUD_FILE_SIZE / SECTOR_SIZE)) {
+                // Check that the data the resume file talks about is really on the SD/USB.
+                const uint64_t needed = targetFormat == DUMP_AS_WUX ? WUXFileWriter::dataStartOffset(SECTOR_SIZE) + (uint64_t) resumeOpt->wuxWrittenSector * SECTOR_SIZE
+                                                                    : resumeOpt->currentSector * SECTOR_SIZE;
+                if (ResumeState::dumpFileSize(getDumpFilePath(), targetDevice == TARGET_SD) >= needed) {
+                    this->pendingResume = std::move(resumeOpt);
+                    this->state         = STATE_RESUME_CONFIRMATION;
+                    return ApplicationState::SUBSTATE_RUNNING;
+                }
+                DEBUG_FUNCTION_LINE_ERR("Resume file found, but the dump file is too small");
+            }
+        }
+        if (!this->resumeChosen) {
+            this->pendingResume.reset();
+            ResumeState::remove(getResumeFilePath());
+        }
+
         this->skippedSectors.clear();
-        if (targetFormat == DUMP_AS_WUX) {
+        if (this->pendingResume && targetFormat == DUMP_AS_WUX) {
+            this->fileHandle = std::make_unique<WUXFileWriter>(getDumpFilePath().c_str(), READ_SECTOR_SIZE * WRITE_BUFFER_NUM_SECTORS, SECTOR_SIZE, targetDevice == TARGET_SD,
+                                                               (uint32_t) pendingResume->currentSector, pendingResume->wuxWrittenSector, pendingResume->wuxIndexTable);
+        } else if (this->pendingResume && targetFormat == DUMP_AS_WUD) {
+            auto wudWriter = std::make_unique<WUDFileWriter>(getDumpFilePath().c_str(), READ_SECTOR_SIZE * WRITE_BUFFER_NUM_SECTORS, SECTOR_SIZE, targetDevice == TARGET_SD, true);
+            if (wudWriter->isReady() && !wudWriter->resumeAt(pendingResume->currentSector * SECTOR_SIZE)) {
+                wudWriter->close();
+            }
+            this->fileHandle = std::move(wudWriter);
+        } else if (targetFormat == DUMP_AS_WUX) {
             this->fileHandle = std::make_unique<WUXFileWriter>(string_format("%swudump/%s/game.wux", getPathForDevice(targetDevice).c_str(), getPathNameForDisc().c_str()).c_str(), READ_SECTOR_SIZE * WRITE_BUFFER_NUM_SECTORS,
                                                                SECTOR_SIZE, targetDevice == TARGET_SD);
         } else if (targetFormat == DUMP_AS_WUD) {
@@ -192,6 +223,29 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
         this->deathsAtSector        = 0;
         this->logFileName           = "";
         this->logFileSaved          = false;
+        this->resumed               = false;
+        this->lastResumeSaveSector  = 0;
+        if (this->pendingResume) {
+            // Continue where the last dump stopped.
+            this->resumed              = true;
+            this->currentSector        = pendingResume->currentSector;
+            this->writtenSectors       = (int32_t) pendingResume->writtenSectors;
+            this->recoveredSectors     = pendingResume->recoveredSectors;
+            this->driveWakeUps         = pendingResume->driveWakeUps;
+            this->skippedSectors       = pendingResume->skippedSectors;
+            this->lastGoodSector       = this->currentSector - 1;
+            this->lastResumeSaveSector = this->currentSector;
+            this->pendingResume.reset();
+        }
+    } else if (this->state == STATE_RESUME_CONFIRMATION) {
+        if (buttonPressed(input, Input::BUTTON_A)) {
+            this->resumeChosen = true;
+            this->state        = STATE_DUMP_DISC_START;
+        } else if (buttonPressed(input, Input::BUTTON_B)) {
+            this->resumeChosen = false;
+            this->state        = STATE_DUMP_DISC_START;
+        }
+        return ApplicationState::SUBSTATE_RUNNING;
     } else if (this->state == STATE_DUMP_DISC) {
         if (buttonPressed(input, Input::BUTTON_X)) {
             this->state = STATE_ABORT_CONFIRMATION;
@@ -239,6 +293,9 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
             this->badSectorsSinceAliveCheck = 0;
             this->retryCount                = 10;
 
+            if (this->currentSector - this->lastResumeSaveSector >= RESUME_SAVE_EVERY_N_SECTORS && this->currentSector < this->totalSectorCount) {
+                saveResumeInfo();
+            }
             finishDumpIfDone();
             return ApplicationState::SUBSTATE_RUNNING;
         }
@@ -321,6 +378,8 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
                 this->state = STATE_DUMP_DISC;
                 return ApplicationState::SUBSTATE_RUNNING;
             } else {
+                // Keep the files and remember the position, so the dump can be continued later.
+                saveResumeInfo();
                 return ApplicationState::SUBSTATE_RETURN;
             }
         }
@@ -365,7 +424,11 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
         const auto dumpTime = OSTicksToMilliseconds(curTime - dumpStartTicks);
         log.durationSeconds = static_cast<uint32_t>(dumpTime / 1000);
 
-        log.disc.hashes = this->wudFileHashes.getHashes();
+        if (!this->resumed) {
+            // A continued dump only hashed the second half, those hashes would be wrong.
+            log.disc.hashes = this->wudFileHashes.getHashes();
+        }
+        log.disc.resumed = this->resumed;
 
         if (this->discId[0] != '\0') {
             log.disc.discIdOpt = std::string((char *) &discId[0]);
@@ -434,6 +497,20 @@ void WUDDumperState::render() {
         WiiUScreen::drawLine();
         WiiUScreen::drawLine();
         WiiUScreen::drawLine("Press A to return.");
+    } else if (this->state == STATE_RESUME_CONFIRMATION) {
+        WiiUScreen::drawLinef("%s: %s", modeStr(), getPathNameForDisc().c_str());
+        WiiUScreen::drawLine();
+        if (this->pendingResume) {
+            const float doneMiB = this->pendingResume->currentSector * (READ_SECTOR_SIZE / 1024.0f / 1024.0f);
+            WiiUScreen::drawLinef("Found an unfinished dump of this disc (%.2f MiB / %.2f MiB, %.1f %%).", doneMiB, WUD_FILE_SIZE / 1024.0f / 1024.0f,
+                                  this->pendingResume->currentSector / (WUD_FILE_SIZE / READ_SECTOR_SIZE * 1.0f) * 100.0f);
+            WiiUScreen::drawLinef("Skipped sectors so far: %u", (uint32_t) this->pendingResume->skippedSectors.size());
+        }
+        WiiUScreen::drawLine();
+        WiiUScreen::drawLine("Press A to continue the unfinished dump");
+        WiiUScreen::drawLine("Press B to start over (the old dump will be overwritten)");
+        WiiUScreen::drawLine();
+        WiiUScreen::drawLine("Note: a continued dump has no MD5/SHA1 hashes of the whole disc.");
     } else if (this->state == STATE_OPEN_ODD1) {
         WiiUScreen::drawLine("Open /dev/odd01");
     } else if (this->state == STATE_PLEASE_INSERT_DISC) {
@@ -543,8 +620,13 @@ void WUDDumperState::render() {
             WiiUScreen::drawLine();
         }
 
-        WiiUScreen::drawLinef("Hashes of uncompressed wud:");
-        for (const auto &[fst, snd] : this->wudFileHashes.getHashes()) {
+        if (this->resumed) {
+            WiiUScreen::drawLine("This dump was continued after a restart,");
+            WiiUScreen::drawLine("so no hashes of the whole disc are available.");
+        } else {
+            WiiUScreen::drawLinef("Hashes of uncompressed wud:");
+        }
+        for (const auto &[fst, snd] : (this->resumed ? std::map<FileHashes::HashType, std::string>{} : this->wudFileHashes.getHashes())) {
             if (fst != FileHashes::HashType::SHA256) {
                 WiiUScreen::drawLinef("%s: \t %s", hashToStr(fst).c_str(), snd.c_str());
             } else {
@@ -569,10 +651,55 @@ bool WUDDumperState::finishDumpIfDone() {
         return true;
     }
     this->wudFileHashes.finalize();
+    ResumeState::remove(getResumeFilePath());
     return true;
 }
 
+std::string WUDDumperState::getDumpFilePath() {
+    return string_format("%swudump/%s/game.%s", getPathForDevice(targetDevice).c_str(), getPathNameForDisc().c_str(), targetFormat == DUMP_AS_WUX ? "wux" : "wud");
+}
+
+std::string WUDDumperState::getResumeFilePath() {
+    return string_format("%swudump/%s/resume.bin", getPathForDevice(targetDevice).c_str(), getPathNameForDisc().c_str());
+}
+
+void WUDDumperState::saveResumeInfo() {
+    if (targetFormat == DUMP_STUB || !this->fileHandle || this->currentSector == 0 || this->currentSector >= this->totalSectorCount) {
+        return;
+    }
+    if (!this->fileHandle->flushToDisk()) {
+        DEBUG_FUNCTION_LINE_ERR("Failed to flush before saving resume info");
+        return;
+    }
+    ResumeState::WudResume info;
+    info.format                = (uint32_t) targetFormat;
+    info.discId                = std::string((char *) &discId[0]);
+    info.currentSector         = this->currentSector;
+    info.writtenSectors        = (uint64_t) this->writtenSectors;
+    info.recoveredSectors      = this->recoveredSectors;
+    info.driveWakeUps          = this->driveWakeUps;
+    info.skippedSectors        = this->skippedSectors;
+    const uint32_t *indexTable = nullptr;
+    uint32_t indexCount        = 0;
+    if (targetFormat == DUMP_AS_WUX) {
+        auto *wux             = static_cast<WUXFileWriter *>(this->fileHandle.get());
+        info.wuxWrittenSector = wux->getWrittenSector();
+        indexTable            = wux->getIndexTable();
+        indexCount            = wux->getCurrentSector();
+        if (indexCount != this->currentSector) {
+            DEBUG_FUNCTION_LINE_ERR("Sector count mismatch, not saving resume info");
+            return;
+        }
+    }
+    if (ResumeState::saveWud(getResumeFilePath(), info, indexTable, indexCount)) {
+        this->lastResumeSaveSector = this->currentSector;
+    }
+}
+
 void WUDDumperState::markDriveDead() {
+    if (!this->driveDead) {
+        saveResumeInfo();
+    }
     this->driveDead      = true;
     this->driveDeadSince = OSGetTime();
     if (this->deadAtSector == this->currentSector) {
@@ -719,6 +846,9 @@ bool WUDDumperState::writeLogFile(const char *filepath, const WuddLog &log) {
     fprintf(file, "Size of original WUD in bytes: %llu\n", static_cast<unsigned long long>(log.disc.sizeBytes));
 
     fprintf(file, "Hashes of uncompressed WUD:\n");
+    if (log.disc.resumed) {
+        fprintf(file, " Not available, the dump was continued after a restart.\n");
+    }
     for (const auto &[fst, snd] : log.disc.hashes) {
         fprintf(file, " %s: %s\n", hashToStr(fst).c_str(), snd.c_str());
     }

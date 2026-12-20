@@ -53,7 +53,8 @@ public:
         STATE_DUMP_PARTITION_CONTENTS,
         STATE_DUMP_DONE,
         STATE_ABORT_CONFIRMATION,
-        STATE_READ_ERROR_CONFIRM
+        STATE_READ_ERROR_CONFIRM,
+        STATE_RESUME_CONFIRMATION
     };
 
     enum eErrorState {
@@ -126,6 +127,13 @@ public:
     DiscReaderDiscDrive *driveReader = nullptr; // same object as discReader
     bool hasRescueStatus             = false;
     OSTime readErrorSince            = 0;
+
+    // --- Resume unfinished dumps: finished .app files are listed in resume-done.txt ---
+    [[nodiscard]] std::string getResumeFilePath() const {
+        return targetPath + "/resume-done.txt";
+    }
+    std::map<std::string, uint32_t> resumeDoneFiles; // file name -> skipped sectors in that file
+    bool resumeActive = false;
     DiscReaderDiscDrive::RescueStatus rescueStatus{};
     // .app file name -> number of sectors filled with 0's
     std::map<std::string, uint32_t> skippedSectorsPerFile;

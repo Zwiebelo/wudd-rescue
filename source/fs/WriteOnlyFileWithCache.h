@@ -23,7 +23,11 @@
 
 class WriteOnlyFileWithCache : public CFile {
 public:
-    WriteOnlyFileWithCache(const char *string, int32_t cacheSize, bool split = false);
+    WriteOnlyFileWithCache(const char *string, int32_t cacheSize, bool split = false, bool resume = false);
+
+    // Continues writing an existing (possibly split) file at the given absolute position.
+    // Only valid if the object was created with resume = true.
+    bool resumeAt(uint64_t absolutePos);
 
     ~WriteOnlyFileWithCache() override;
 
