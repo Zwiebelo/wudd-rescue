@@ -684,7 +684,7 @@ std::string WUDDumperState::getDumpFilePath() {
 }
 
 std::string WUDDumperState::getResumeFilePath() {
-    return string_format("%swudump/%s/resume.bin", getPathForDevice(targetDevice).c_str(), getPathNameForDisc().c_str());
+    return string_format("%swudump/%s/resume-%s.bin", getPathForDevice(targetDevice).c_str(), getPathNameForDisc().c_str(), targetFormat == DUMP_AS_WUX ? "wux" : "wud");
 }
 
 void WUDDumperState::saveResumeInfo() {
