@@ -176,6 +176,7 @@ public:
     bool resumed       = false; // this dump was continued (hashes are not available)
     std::optional<ResumeState::WudResume> pendingResume;
     uint64_t lastResumeSaveSector = 0;
+    uint32_t resumeSkipSectors    = 0; // jump this far ahead when continuing (to get past the spot that blocked the drive)
     // Called after the last sector was handled.
     bool finishDumpIfDone();
 

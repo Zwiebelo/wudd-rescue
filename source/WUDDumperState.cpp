@@ -236,8 +236,30 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
             this->lastGoodSector       = this->currentSector - 1;
             this->lastResumeSaveSector = this->currentSector;
             this->pendingResume.reset();
+            // Jump over the spot that blocked the drive last time (filled with 0's).
+            uint32_t toSkip = this->resumeSkipSectors;
+            while (toSkip > 0 && this->currentSector < this->totalSectorCount && this->state == STATE_DUMP_DISC) {
+                const uint32_t chunk = toSkip < DriveRescue::FAST_SKIP_MAX ? toSkip : DriveRescue::FAST_SKIP_MAX;
+                if (!skipSectors(chunk)) {
+                    break;
+                }
+                toSkip -= chunk;
+            }
+            this->consecutiveBadSectors     = 0;
+            this->badSectorsSinceAliveCheck = 0;
         }
     } else if (this->state == STATE_RESUME_CONFIRMATION) {
+        if (buttonPressed(input, Input::BUTTON_Y)) {
+            // 0 -> 16 -> 32 -> 64 -> 128 -> 256 MiB -> 0
+            constexpr uint32_t MIB = (1024 * 1024) / SECTOR_SIZE;
+            if (this->resumeSkipSectors == 0) {
+                this->resumeSkipSectors = 16 * MIB;
+            } else if (this->resumeSkipSectors >= 256 * MIB) {
+                this->resumeSkipSectors = 0;
+            } else {
+                this->resumeSkipSectors *= 2;
+            }
+        }
         if (buttonPressed(input, Input::BUTTON_A)) {
             this->resumeChosen = true;
             this->state        = STATE_DUMP_DISC_START;
@@ -508,6 +530,8 @@ void WUDDumperState::render() {
         }
         WiiUScreen::drawLine();
         WiiUScreen::drawLine("Press A to continue the unfinished dump");
+        WiiUScreen::drawLinef("Press Y to jump ahead when continuing: %u MiB", this->resumeSkipSectors * (SECTOR_SIZE / 1024) / 1024);
+        WiiUScreen::drawLine("  (if the drive got stuck right there again; the jumped part is filled with 0's)");
         WiiUScreen::drawLine("Press B to start over (the old dump will be overwritten)");
         WiiUScreen::drawLine();
         WiiUScreen::drawLine("Note: a continued dump has no MD5/SHA1 hashes of the whole disc.");

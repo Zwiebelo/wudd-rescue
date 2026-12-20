@@ -16,10 +16,10 @@ namespace DriveRescue {
     // How often a single sector is read before it's considered unreadable.
     // The first bad sector of a damaged area gets more attempts, because
     // scratched sectors are often readable on the 2nd or 3rd try.
-    constexpr uint32_t RETRIES_FIRST_BAD_SECTOR = 4;
+    constexpr uint32_t RETRIES_FIRST_BAD_SECTOR = 2;
     // Inside a damaged area (previous sector was unreadable too) we only try
     // twice, otherwise a long scratch takes forever.
-    constexpr uint32_t RETRIES_IN_BAD_AREA = 2;
+    constexpr uint32_t RETRIES_IN_BAD_AREA = 1;
     // Before this attempt the drive is "woken up" (read a known good sector,
     // re-open the drive if needed).
     constexpr uint32_t WAKE_BEFORE_ATTEMPT = 2;
@@ -30,9 +30,9 @@ namespace DriveRescue {
     constexpr uint32_t SINGLE_SECTOR_TAIL = 64;
     // In auto-skip mode: after this many unreadable sectors in a row we start
     // skipping several sectors at once ...
-    constexpr uint32_t FAST_SKIP_THRESHOLD = 16;
-    // ... but never more than this many at once (64 * 32 KiB = 2 MiB).
-    constexpr uint32_t FAST_SKIP_MAX = 64;
+    constexpr uint32_t FAST_SKIP_THRESHOLD = 4;
+    // ... but never more than this many at once (128 * 32 KiB = 4 MiB).
+    constexpr uint32_t FAST_SKIP_MAX = 128;
     // If the drive stopped responding, try again automatically after this
     // many milliseconds (the user can press B to try right away).
     constexpr uint32_t AUTO_RETRY_DEAD_DRIVE_MS = 8000;
@@ -45,6 +45,8 @@ namespace DriveRescue {
     // drive still reads anything at all. If not, the "damage" is really a stopped drive
     // and skipping would only throw away good data.
     constexpr uint32_t ALIVE_CHECK_EVERY_N_BAD_SECTORS = 128;
+    // Every failed read counts towards the console marking the disc as DIRTY_DISC (after that
+    // nothing can be read until a restart), so damaged areas are re-read as little as possible.
 
     /**
      * Reads a few sectors far away from aroundSector (never the same ones twice in a row,

@@ -8,11 +8,11 @@ A fork of [WUDD](https://github.com/wiiu-env/wudd) by Maschell that is much bett
 
 **WUD / WUX**
 * If a 4 MiB block fails, it is **re-read sector by sector**. In that case the original filled up to 127 perfectly readable sectors with zeros and closed and re-opened the drive for every single sector. That's why auto-skip was so extremely slow.
-* Every bad sector is **read several times** (4 attempts at the start of a damaged area, 2 inside it). Many scratched sectors are readable on the 2nd or 3rd try.
+* Every bad sector is **read several times** (2 attempts at the start of a damaged area, 1 inside it). Many scratched sectors are readable on the 2nd try. It is deliberately not more: every failed read brings the console closer to marking the disc as `DIRTY_DISC`.
 * The drive stays **open** on errors. Before retrying, the dumper checks whether the drive still responds by reading the last good sector (no long seek back to sector 0). If it doesn't, the dumper first waits for the disc to spin up again on its own and only then re-opens the drive, with increasing pauses.
 * If the drive stops responding completely, a separate message is shown and the dumper **automatically tries to wake it up again after 8 seconds** (press **B** to try right away). The dump continues at the same position.
 * In auto-skip mode, a sector that made the drive stop responding twice is skipped instead of being read again.
-* **Auto-skip (Y)** can be turned on at any time and skips large damaged areas faster (after 16 bad sectors in a row, in steps of up to 2 MiB).
+* **Auto-skip (Y)** can be turned on at any time and skips large damaged areas faster (after 4 bad sectors in a row, in steps of up to 4 MiB).
 
 **.app (GM partitions)**
 * Same here: sector-by-sector re-reading with several attempts and waking up the drive, including the automatic retry.
@@ -21,7 +21,7 @@ A fork of [WUDD](https://github.com/wiiu-env/wudd) by Maschell that is much bett
 
 **Resume after a restart (optional)**
 * If the console marks the disc as dirty (`DIRTY_DISC`), no software can wake the drive up anymore, only a restart helps. So the dumper saves its progress every 256 MiB, when the drive stops responding and when you abort with **X**.
-* After restarting the console, start the same dump again. If an unfinished dump of this disc is found, you're asked: **A** = continue where it stopped, **B** = start over.
+* After restarting the console, start the same dump again. If an unfinished dump of this disc is found, you're asked: **A** = continue where it stopped, **B** = start over. If the drive gets stuck at the same spot again right away, press **Y** (several times) to jump 16 / 32 / 64 / 128 / 256 MiB ahead when continuing (WUD/WUX only; the jumped part is filled with zeros).
 * WUD/WUX: continues at the saved sector. A continued dump has no MD5/SHA1 hashes of the whole disc. A continued .wux may be slightly bigger, because sectors from before the restart are not de-duplicated against new ones.
 * .app: files that were finished before are not dumped again (listed in `resume-done.txt` in the partition folder); the file that was being dumped starts over.
 * Tip: abort with **X** before restarting, so all data is properly written to the SD card.
