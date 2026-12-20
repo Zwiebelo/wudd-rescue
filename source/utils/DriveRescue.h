@@ -39,6 +39,19 @@ namespace DriveRescue {
     // In auto-skip/rescue mode: if the drive stops responding this many times
     // at the same sector, that sector is skipped instead of read again.
     constexpr uint32_t MAX_DRIVE_DEATHS_PER_SECTOR = 2;
+    // Number of sectors on a Wii U disc (size of a .wud).
+    constexpr uint64_t DISC_SECTOR_COUNT = 0x5D3A00000ULL / 0x8000;
+    // While skipping a damaged area, check every N skipped sectors (4 MiB) whether the
+    // drive still reads anything at all. If not, the "damage" is really a stopped drive
+    // and skipping would only throw away good data.
+    constexpr uint32_t ALIVE_CHECK_EVERY_N_BAD_SECTORS = 128;
+
+    /**
+     * Reads a few sectors far away from aroundSector (never the same ones twice in a row,
+     * so the drive can't answer from its cache).
+     * @return true if at least one of them could be read, i.e. the drive really reads the disc.
+     */
+    bool probeDrive(int32_t fd, uint64_t aroundSector);
 
     /**
      * Closes (if open) and re-opens /dev/odd01. Waits a bit between attempts

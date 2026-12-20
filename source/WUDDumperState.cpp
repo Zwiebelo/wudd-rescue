@@ -234,9 +234,10 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
             this->lastGoodSector = this->currentSector + numSectors - 1;
             this->currentSector += numSectors;
             this->writtenSectors += curWrittenSectors;
-            this->currentSectorAttempts = 0;
-            this->consecutiveBadSectors = 0;
-            this->retryCount            = 10;
+            this->currentSectorAttempts     = 0;
+            this->consecutiveBadSectors     = 0;
+            this->badSectorsSinceAliveCheck = 0;
+            this->retryCount                = 10;
 
             finishDumpIfDone();
             return ApplicationState::SUBSTATE_RUNNING;
@@ -283,6 +284,22 @@ ApplicationState::eSubState WUDDumperState::update(Input *input) {
         }
 
         if (this->autoSkipOnError) {
+            if (this->badSectorsSinceAliveCheck >= DriveRescue::ALIVE_CHECK_EVERY_N_BAD_SECTORS) {
+                this->badSectorsSinceAliveCheck = 0;
+                if (!DriveRescue::probeDrive(this->oddFd, this->currentSector)) {
+                    // Nothing on the whole disc is readable -> the drive stopped, the disc isn't damaged here.
+                    this->driveWakeUps++;
+                    if (!DriveRescue::wakeDrive(this->oddFd, this->currentSector)) {
+                        markDriveDead();
+                        this->state = STATE_WAIT_USER_ERROR_CONFIRM;
+                        return ApplicationState::SUBSTATE_RUNNING;
+                    }
+                    // The drive works again: read the current sector again instead of skipping it.
+                    this->currentSectorAttempts = 0;
+                    this->readResult            = 0;
+                    return ApplicationState::SUBSTATE_RUNNING;
+                }
+            }
             uint32_t toSkip = 1;
             if (this->consecutiveBadSectors >= DriveRescue::FAST_SKIP_THRESHOLD) {
                 // Big damaged area: skip faster.
@@ -601,6 +618,7 @@ bool WUDDumperState::skipSectors(uint32_t count) {
     this->currentSector += count;
     this->writtenSectors += curWrittenSectors;
     this->consecutiveBadSectors += count;
+    this->badSectorsSinceAliveCheck += count;
     this->currentSectorAttempts = 0;
     this->readResult            = 0;
     // Keep reading carefully (sector-by-sector) after a damaged area.

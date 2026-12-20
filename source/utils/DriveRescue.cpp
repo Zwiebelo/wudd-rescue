@@ -99,6 +99,27 @@ namespace DriveRescue {
         }
     }
 
+    bool probeDrive(int32_t fd, uint64_t aroundSector) {
+        static uint32_t probeCounter = 0;
+        auto buffer                  = getWakeBuffer();
+        if (fd < 0 || buffer == nullptr) {
+            return false;
+        }
+        // Three different places on the disc, about 2 GiB before/after and 6 GiB after the
+        // current position. They change a bit on every call, so the drive can't answer from
+        // its cache. If one of them is readable, the drive is really reading the disc.
+        static const uint64_t offsets[] = {65536, DISC_SECTOR_COUNT - 65536, 200000};
+        for (auto offset : offsets) {
+            probeCounter++;
+            const uint64_t sector = (aroundSector + offset + (uint64_t) (probeCounter % 64) * 37) % DISC_SECTOR_COUNT;
+            if (readRaw(fd, buffer, 1, sector) >= 0) {
+                return true;
+            }
+        }
+        DEBUG_FUNCTION_LINE_ERR("Drive probe failed around sector %llu", aroundSector);
+        return false;
+    }
+
     void odmSpinUp() {
         __attribute__((aligned(0x40))) uint32_t ioBuffer[0x40 / 4] = {};
         // ODMAwakeMotor
@@ -140,16 +161,10 @@ namespace DriveRescue {
         if (buffer == nullptr) {
             return fd >= 0;
         }
-        // Reading a sector close to the current position avoids a long seek.
-        // If that doesn't work, fall back to sector 0.
+        // Don't trust a read of a sector we just read (the drive may answer from its cache
+        // even though the disc stopped spinning). probeDrive reads sectors far away instead.
         auto tryRead = [&]() -> bool {
-            if (fd < 0) {
-                return false;
-            }
-            if (readRaw(fd, buffer, 1, nearSector) >= 0) {
-                return true;
-            }
-            return nearSector != 0 && readRaw(fd, buffer, 1, 0) >= 0;
+            return probeDrive(fd, nearSector);
         };
 
         // 1) Keep the drive open and give it time to spin up again on its own.

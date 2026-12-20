@@ -155,10 +155,11 @@ public:
 
     void markDriveDead();
     // Last sector that was read successfully (used to wake up the drive without a long seek).
-    uint64_t lastGoodSector = 0;
-    OSTime driveDeadSince   = 0;
-    uint64_t deadAtSector   = 0;
-    uint32_t deathsAtSector = 0;
+    uint64_t lastGoodSector            = 0;
+    OSTime driveDeadSince              = 0;
+    uint64_t deadAtSector              = 0;
+    uint32_t deathsAtSector            = 0;
+    uint32_t badSectorsSinceAliveCheck = 0;
     // Called after the last sector was handled.
     bool finishDumpIfDone();
 

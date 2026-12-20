@@ -105,6 +105,7 @@ bool DiscReaderDiscDrive::readSectorsRescue(uint8_t *buffer, uint32_t block_cnt,
             skippedSectors.push_back(sector);
             blindSkipRemaining--;
             consecutiveBadSectors++;
+            badSectorsSinceAliveCheck++;
             continue;
         }
         blindSkipRemaining = 0;
@@ -140,8 +141,9 @@ bool DiscReaderDiscDrive::readSectorsRescue(uint8_t *buffer, uint32_t block_cnt,
             }
         }
         if (ok) {
-            consecutiveBadSectors = 0;
-            lastGoodSector        = sector;
+            consecutiveBadSectors     = 0;
+            badSectorsSinceAliveCheck = 0;
+            lastGoodSector            = sector;
             continue;
         }
 
@@ -166,6 +168,24 @@ bool DiscReaderDiscDrive::readSectorsRescue(uint8_t *buffer, uint32_t block_cnt,
         if (!skipUnreadableSectors) {
             DEBUG_FUNCTION_LINE_ERR("Sector %llu is unreadable", sector);
             return false;
+        }
+
+        if (++badSectorsSinceAliveCheck >= DriveRescue::ALIVE_CHECK_EVERY_N_BAD_SECTORS) {
+            badSectorsSinceAliveCheck = 0;
+            if (!DriveRescue::probeDrive(fd, sector)) {
+                // Nothing on the disc is readable: the drive stopped, the disc isn't damaged here.
+                driveWakeUps++;
+                if (!DriveRescue::wakeDrive(fd, sector)) {
+                    if (onRescueProgress) {
+                        onRescueProgress({sector, maxAttempts, (uint32_t) skippedSectors.size(), recoveredSectors, false});
+                    }
+                    return false;
+                }
+                // Drive works again, read this sector again.
+                i--;
+                consecutiveBadSectors = 0;
+                continue;
+            }
         }
 
         memset(dst, 0, READ_SECTOR_SIZE);
