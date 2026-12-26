@@ -73,9 +73,9 @@ class Wud:
             if os.path.isfile(single):
                 self.files = [single]
             else:
-                self.files = sorted(glob.glob(os.path.join(folder, "game.wud.part*")))
+                self.files = sorted(glob.glob(os.path.join(glob.escape(folder), "game.wud.part*")))
         elif re.search(r"\.part\d+$", path):
-            self.files = sorted(glob.glob(re.sub(r"\.part\d+$", ".part*", path)))
+            self.files = sorted(glob.glob(glob.escape(re.sub(r"\.part\d+$", "", path)) + ".part*"))
         else:
             self.files = [path]
         if not self.files or not all(os.path.isfile(f) for f in self.files):
@@ -319,7 +319,7 @@ def main():
     wud = Wud(args.dump)
     log = args.log
     if not log:
-        logs = sorted(glob.glob(os.path.join(wud.folder, "*.txt")), key=os.path.getmtime)
+        logs = sorted(glob.glob(os.path.join(glob.escape(wud.folder), "*.txt")), key=os.path.getmtime)
         # WUDD names its logs after the date, e.g. 2026-12-26-21-33-37.txt
         dated = [l for l in logs if re.match(r"\d{4}-\d{2}-\d{2}-.*\.txt$", os.path.basename(l))]
         logs = dated or [l for l in logs if not l.endswith("resume-done.txt")]
