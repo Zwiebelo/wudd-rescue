@@ -184,6 +184,9 @@ def parse_fst(data, section_block_size):
     return sections, files
 
 
+EMPTY = "Empty space (not used by the game)"
+
+
 # ---------------------------------------------------------------- disc layout
 def read_layout(disc, common_key):
     """Returns a list of (start, end, description) byte ranges and a list of warnings."""
@@ -266,6 +269,7 @@ def read_layout(disc, common_key):
             warnings.append("%s: FST unreadable (%s), only the partition is shown." % (gm_name, ex))
             continue
         kind = {"0005000E": "update", "0005000C": "DLC"}.get(title_id.hex().upper()[:8], "game")
+        data_end = gm["addr"]
         for cid, idx, ctype, csize in contents:
             if idx == 0:
                 start = gm["addr"] + gm["fst_addr"]
@@ -274,6 +278,11 @@ def read_layout(disc, common_key):
             else:
                 continue
             ranges.append((start, start + max(csize, 1), "%s (%s) %08X.app" % (gm_name, kind, cid)))
+            data_end = max(data_end, start + max(csize, 1))
+        # Behind the last .app the partition only contains unused space.
+        data_end = -(-data_end // SECTOR_SIZE) * SECTOR_SIZE
+        if data_end < gm["addr"] + gm["size"]:
+            ranges.append((data_end, gm["addr"] + gm["size"], EMPTY))
     return ranges, warnings
 
 
@@ -314,6 +323,7 @@ def main():
     ap.add_argument("--key", help="disc key as hex (default: game.key in the dump folder)")
     ap.add_argument("--common-key", help="Wii U common key as hex (default: from Cemu's keys.txt)")
     ap.add_argument("--all", action="store_true", help="list every affected range, not only a summary")
+    ap.add_argument("--layout", action="store_true", help="print the disc layout that was found")
     args = ap.parse_args()
 
     wud = Wud(args.dump)
@@ -340,6 +350,11 @@ def main():
     except Exception as ex:  # noqa
         sys.exit("Error: %s" % ex)
 
+    if args.layout:
+        print("Disc layout:")
+        for a, b, d in sorted(ranges):
+            print("  sector %8d - %8d  (%9.2f MiB)  %s" % (a // SECTOR_SIZE, (b - 1) // SECTOR_SIZE, (b - a) / 1024 / 1024, d))
+        print()
     print("Dump:  %s" % ", ".join(os.path.basename(f) for f in wud.files))
     print("Log:   %s" % os.path.basename(log))
     total = sum(b - a + 1 for a, b in skipped)
@@ -359,14 +374,14 @@ def main():
     for a, b in skipped:
         for s in range(a, b + 1):
             off = s * SECTOR_SIZE
-            area = next((d for start, end, d in ranges if start <= off < end), "Empty space (not used by the game)")
+            area = next((d for start, end, d in ranges if start <= off < end), EMPTY)
             per_area[area] = per_area.get(area, 0) + 1
             if details and details[-1][1] == s - 1 and details[-1][2] == area:
                 details[-1][1] = s
             else:
                 details.append([s, s, area])
 
-    harmless = per_area.get("Empty space (not used by the game)", 0)
+    harmless = per_area.get(EMPTY, 0)
     print("%-62s %10s %10s" % ("Where", "Sectors", "MiB"))
     for area, n in sorted(per_area.items(), key=lambda x: -x[1]):
         print("%-62s %10d %10.2f" % (area, n, mib(n)))
