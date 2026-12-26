@@ -36,6 +36,16 @@ No software can recover data the drive really cannot read. Sectors filled with z
 * If such a sector is in data the game uses, the game may crash or glitch at that point. If it's in unused space (padding), you won't notice anything.
 * Tip: If a dump had errors, clean the disc and try again. Thanks to the re-reading you often get a complete dump on the second run.
 
+## Checking a dump with skipped sectors (PC)
+
+`tools/wud-check.py` shows where the zero-filled sectors of a .wud dump are: in empty space (harmless), or in which .app file of the game/update/DLC.
+
+```sh
+python3 tools/wud-check.py "/path/to/dump folder"
+```
+
+The folder must contain `game.wud` (or the `.partXX` files), `game.key` and the WUDD Rescue log. To see the .app files, the Wii U common key is read from Cemu's `keys.txt` (line ending in `# Common`) or given with `--common-key`. Needs Python 3 with `cryptography` (Arch: `sudo pacman -S python-cryptography`). `--all` lists every affected range.
+
 ## Installation
 
 Copy `wudd-rescue.wuhb` to `sd:/wiiu/apps/wudd-rescue/`. The original WUDD can stay installed alongside it.
