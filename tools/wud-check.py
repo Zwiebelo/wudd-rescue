@@ -240,6 +240,7 @@ def read_layout(disc, common_key):
         cluster = si["addr"] + si_sections[section][0]
         return disc.dec_file(cluster, off, size)
 
+    mapped = set()
     for folder in sorted({p.rsplit("/", 1)[0] for p in si_files}):
         try:
             tik = si_file(folder + "/title.tik")
@@ -269,7 +270,6 @@ def read_layout(disc, common_key):
             warnings.append("%s: FST unreadable (%s), only the partition is shown." % (gm_name, ex))
             continue
         kind = {"0005000E": "update", "0005000C": "DLC"}.get(title_id.hex().upper()[:8], "game")
-        data_end = gm["addr"]
         for cid, idx, ctype, csize in contents:
             if idx == 0:
                 start = gm["addr"] + gm["fst_addr"]
@@ -278,11 +278,10 @@ def read_layout(disc, common_key):
             else:
                 continue
             ranges.append((start, start + max(csize, 1), "%s (%s) %08X.app" % (gm_name, kind, cid)))
-            data_end = max(data_end, start + max(csize, 1))
-        # Behind the last .app the partition only contains unused space.
-        data_end = -(-data_end // SECTOR_SIZE) * SECTOR_SIZE
-        if data_end < gm["addr"] + gm["size"]:
-            ranges.append((data_end, gm["addr"] + gm["size"], EMPTY))
+        # Everything in this partition that is not part of an .app (gaps between the files,
+        # space behind the last one) is unused.
+        mapped.add(gm["name"])
+    ranges = [(a, b, EMPTY if any(d == "Partition %s (padding/other data)" % m for m in mapped) else d) for a, b, d in ranges]
     return ranges, warnings
 
 
