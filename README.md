@@ -36,6 +36,11 @@ No software can recover data the drive really cannot read. Sectors filled with z
 * If such a sector is in data the game uses, the game may crash or glitch at that point. If it's in unused space (padding), you won't notice anything.
 * Tip: If a dump had errors, clean the disc and try again. Thanks to the re-reading you often get a complete dump on the second run.
 
+**Repair mode (.wud only)**
+* Main menu → **Repair .wud dump**. Insert the disc (ideally after cleaning it). The dumper reads the skipped sectors listed in the newest log of that disc again and writes the ones it can read now directly into the existing `game.wud` / `game.wud.partXX` on the SD/USB.
+* Sectors that are still unreadable are written to a new log (`...-repair.txt`), so you can simply run the repair again later (e.g. after the drive stopped with `DIRTY_DISC`: eject/re-insert in the Wii U Menu, then repair again).
+* Large damaged areas are not hammered: after 32 unreadable sectors in a row the rest of that area is left for the next run.
+
 ## Checking a dump with skipped sectors (PC)
 
 `tools/wud-check.py` shows where the zero-filled sectors of a .wud dump are: in empty space (harmless), or in which .app file of the game/update/DLC.
