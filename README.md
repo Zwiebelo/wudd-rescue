@@ -51,6 +51,14 @@ python3 tools/wud-check.py "/path/to/dump folder"
 
 The folder must contain `game.wud` (or the `.partXX` files), `game.key` and the WUDD Rescue log. To see the .app files, the Wii U common key is read from Cemu's `keys.txt` (line ending in `# Common`) or given with `--common-key`. Needs Python 3 with `cryptography` (Arch: `sudo pacman -S python-cryptography`). `--all` lists every affected range.
 
+## Converting a .wud to .wux (PC)
+
+```sh
+python3 tools/wud2wux.py "/path/to/dump folder"   # or game.wud / game.wud.part01
+```
+
+Writes `game.wux` next to the .wud (lossless, identical sectors are stored once). Works with split `.partXX` files too.
+
 ## Installation
 
 Copy `wudd-rescue.wuhb` to `sd:/wiiu/apps/wudd-rescue/`. The original WUDD can stay installed alongside it.
