@@ -5,3 +5,4 @@ cmake-build-debug/
 *.elf
 *.rpx
 *.wuhb
+__pycache__/
