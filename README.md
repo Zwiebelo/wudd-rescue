@@ -59,6 +59,14 @@ python3 tools/wud2wux.py "/path/to/dump folder"   # or game.wud / game.wud.part0
 
 Writes `game.wux` next to the .wud (lossless, identical sectors are stored once). Works with split `.partXX` files too.
 
+### Add the disc key to Cemu
+
+```
+python3 tools/add-key.py "/path/to/dump folder"
+```
+
+Asks for the game name and appends a line like `<key> # New Super Luigi U [EUR, WUD] (ARSP)` to Cemu's `keys.txt` (section `# --- Meine Keys ---`). Disc ID and region come from the folder name (`WUP-P-ARSP`), WUD/WUX from the files. Skips keys that are already there and keeps a `keys.txt.bak`.
+
 ## Installation
 
 Copy `wudd-rescue.wuhb` to `sd:/wiiu/apps/wudd-rescue/`. The original WUDD can stay installed alongside it.
