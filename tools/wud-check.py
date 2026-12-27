@@ -319,7 +319,7 @@ def main():
     ap = argparse.ArgumentParser(description="Shows where the skipped sectors of a WUDD Rescue .wud dump are.")
     ap.add_argument("dump", help="dump folder, game.wud or game.wud.part01")
     ap.add_argument("--log", help="WUDD Rescue log file (default: newest .txt in the dump folder)")
-    ap.add_argument("--key", help="disc key as hex (default: game.key in the dump folder)")
+    ap.add_argument("--key", help="disc key: a .key file or 32 hex digits (default: game.key in the dump folder)")
     ap.add_argument("--common-key", help="Wii U common key as hex (default: from Cemu's keys.txt)")
     ap.add_argument("--all", action="store_true", help="list every affected range, not only a summary")
     ap.add_argument("--layout", action="store_true", help="print the disc layout that was found")
@@ -338,7 +338,16 @@ def main():
     skipped = read_skipped(log)
 
     if args.key:
-        disc_key = bytes.fromhex(args.key)
+        key_path = os.path.expanduser(args.key)
+        if os.path.isfile(key_path):
+            disc_key = open(key_path, "rb").read(16)
+        else:
+            try:
+                disc_key = bytes.fromhex(args.key)
+            except ValueError:
+                sys.exit("--key: no such file and not a hex key: %s" % args.key)
+        if len(disc_key) != 16:
+            sys.exit("--key: the disc key must be 16 bytes")
     elif os.path.isfile(os.path.join(wud.folder, "game.key")):
         disc_key = open(os.path.join(wud.folder, "game.key"), "rb").read(16)
     else:
